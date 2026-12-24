@@ -1,0 +1,74 @@
+using SketchupLink.Client.Api;
+
+namespace SketchupLink.Client.Services;
+
+public interface IProjectService
+{
+    ProjectListResponse GetAll();
+    ProjectResponse? GetById(string id);
+    Task<ProjectResponse> CreateAsync(string name, CancellationToken cancellationToken);
+    Task<bool> DeleteAsync(string id, CancellationToken cancellationToken);
+
+    /// <summary>Reads the outermost PanelContainer of the SketchUp selection (with its content) and saves it into the project.</summary>
+    Task<SavePanelContainerResult> SaveSelectedPanelContainerAsync(string projectId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// "Save": makes the project the active project of the SketchUp model and writes the
+    /// project's container tree from the model to PostgreSQL (objects missing in the model are deleted).
+    /// </summary>
+    Task<ProjectResponse> SaveProjectAsync(string projectId, CancellationToken cancellationToken);
+
+    Task<ProjectPropertiesResponse> ChangeProjectPropertiesAsync(string projectId, string name, CancellationToken cancellationToken);
+
+    Task<ProjectResponse> ChangePanelContainerPropertiesAsync(
+        string projectId,
+        string containerId,
+        string name,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a PanelContainer (with its content) from SketchUp (if loaded) and from PostgreSQL.</summary>
+    Task<ProjectResponse> DeletePanelContainerAsync(
+        string projectId,
+        string containerId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Creates the project's PanelContainers and panels in SketchUp with their saved IDs and placement.</summary>
+    Task<LoadProjectResult> LoadProjectAsync(string projectId, CancellationToken cancellationToken);
+
+    /// <summary>Removes the project's PanelContainers and panels from the active SketchUp model without deleting them from PostgreSQL.</summary>
+    Task<UnloadProjectResult> UnloadProjectAsync(string projectId, CancellationToken cancellationToken);
+
+    /// <summary>Applies a batch of changes from the plugin's sync queue and reports it to the sync status.</summary>
+    Task<SketchupChangesResponse> ApplySketchupChangesAsync(
+        IReadOnlyList<SketchupChange> changes,
+        CancellationToken cancellationToken);
+
+    /// <summary>Creates an empty PanelContainer of the project in SketchUp (top-level or inside ParentId) and saves it.</summary>
+    Task<SavePanelContainerResult> CreatePanelContainerAsync(
+        string projectId,
+        CreatePanelContainerRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Adds a panel of the given size to a PanelContainer of the project in SketchUp and saves the container.</summary>
+    Task<SavePanelContainerResult> AddPanelAsync(
+        string projectId,
+        string containerId,
+        AddPanelRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deep-copies a PanelContainer of the project in SketchUp (template) and saves the copy.</summary>
+    Task<SavePanelContainerResult> CopyPanelContainerAsync(
+        string projectId,
+        string containerId,
+        CopyPanelContainerRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Selects a PanelContainer or a panel in SketchUp.</summary>
+    Task SelectInSketchupAsync(string id, CancellationToken cancellationToken);
+
+    /// <summary>Hides or shows a PanelContainer or a panel in SketchUp.</summary>
+    Task<SetObjectVisibilityResult> SetVisibilityInSketchupAsync(
+        string id,
+        bool? visible,
+        CancellationToken cancellationToken);
+}

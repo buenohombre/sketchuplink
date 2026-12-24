@@ -1,0 +1,92 @@
+@baseUrl = http://127.0.0.1:43126
+@projectId = project-0123456789abcdef
+
+### List projects
+GET {{baseUrl}}/api/projects
+
+### Create a project
+POST {{baseUrl}}/api/projects
+Content-Type: application/json
+
+{
+  "name": "Kitchen"
+}
+
+### Get a project with its PanelContainer tree and panels
+GET {{baseUrl}}/api/projects/{{projectId}}
+
+### Save the outermost PanelContainer selected in SketchUp (with its content) into the project
+POST {{baseUrl}}/api/projects/{{projectId}}/save-selected-panel-container
+
+### Create a top-level PanelContainer in SketchUp
+POST {{baseUrl}}/api/projects/{{projectId}}/panel-containers
+Content-Type: application/json
+
+{
+  "name": "Cabinet"
+}
+
+### Create a nested PanelContainer
+POST {{baseUrl}}/api/projects/{{projectId}}/panel-containers
+Content-Type: application/json
+
+{
+  "name": "Drawer",
+  "parent_id": "panel-container-1"
+}
+
+### Add a panel to a PanelContainer
+POST {{baseUrl}}/api/projects/{{projectId}}/panel-containers/panel-container-1/panels
+Content-Type: application/json
+
+{
+  "width_mm": 600,
+  "height_mm": 400,
+  "thickness_mm": 18
+}
+
+### Deep-copy a PanelContainer (template)
+POST {{baseUrl}}/api/projects/{{projectId}}/panel-containers/panel-container-1/copy
+Content-Type: application/json
+
+{}
+
+### Load the project into SketchUp
+POST {{baseUrl}}/api/projects/{{projectId}}/load
+
+### Save: write the project from the SketchUp model and enable auto-sync
+POST {{baseUrl}}/api/projects/{{projectId}}/save
+
+### Delete the project from PostgreSQL (SketchUp model is not changed)
+DELETE {{baseUrl}}/api/projects/{{projectId}}
+
+### Sync queue of the SketchUp plugin: a batch of changes
+POST {{baseUrl}}/api/sketchup/changes
+Content-Type: application/json
+
+{
+  "changes": [
+    {
+      "type": "panel_container",
+      "id": "panel-container-1",
+      "project_id": "{{projectId}}",
+      "container_id": null,
+      "name": "Cabinet",
+      "color": "#FF0000",
+      "transformation": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+    },
+    {
+      "type": "panel",
+      "id": "panel-1",
+      "project_id": "{{projectId}}",
+      "container_id": "panel-container-1",
+      "width_mm": 600,
+      "height_mm": 400,
+      "thickness_mm": 18,
+      "x_mm": 0,
+      "y_mm": 0,
+      "z_mm": 0
+    },
+    { "type": "deleted", "id": "panel-0123456789abcdef" }
+  ]
+}

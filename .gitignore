@@ -1,0 +1,26 @@
+# .NET
+bin/
+obj/
+*.user
+*.suo
+*.cache
+.vs/
+
+# Node / Vue / Vite build artifacts
+node_modules/
+dist/
+client/SketchupLink.Client/wwwroot/
+
+# Ruby / LSP
+.ruby-lsp/
+
+# IDEs and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+
+# SketchUp models and backups
+*.skp
+*.skb

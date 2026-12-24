@@ -1,0 +1,766 @@
+using Microsoft.EntityFrameworkCore;
+using SketchupLink.Client.Api;
+using SketchupLink.Client.Data;
+
+namespace SketchupLink.Client.Services;
+
+public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> contextFactory)
+    : IProjectRepository
+{
+    /// <summary>Maximum nesting of PanelContainers (the same limit as in the plugin).</summary>
+    public const int MaxDepth = 32;
+
+    public async Task MigrateAsync(CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await db.Database.MigrateAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<ProjectResponse>> GetAllAsync(CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        var projects = await QueryProjects(db).ToListAsync(cancellationToken);
+        return projects.Select(Map).ToArray();
+    }
+
+    public async Task<IReadOnlyList<ProjectResponse>> GetAsync(
+        IReadOnlyCollection<string> ids,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        var projects = await QueryProjects(db)
+            .Where(project => ids.Contains(project.Id))
+            .ToListAsync(cancellationToken);
+        return projects.Select(Map).ToArray();
+    }
+
+    public async Task<ProjectResponse> CreateAsync(string name, CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var project = new ProjectEntity
+        {
+            Id = $"project-{Guid.NewGuid():N}"[..24],
+            Name = name,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        db.Projects.Add(project);
+        await db.SaveChangesAsync(cancellationToken);
+        return Map(project);
+    }
+
+    public async Task<bool> DeleteAsync(string id, CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        // PanelContainers and panels are removed by the cascading foreign keys.
+        var deleted = await db.Projects
+            .Where(project => project.Id == id)
+            .ExecuteDeleteAsync(cancellationToken);
+        return deleted > 0;
+    }
+
+    public async Task<SavePanelContainerChange> SavePanelContainerAsync(
+        string projectId,
+        PanelContainer source,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await EnsureProjectAsync(db, projectId, cancellationToken);
+
+        var rows = new TreeRows();
+        rows.Add(source, source.ContainerId, projectId, position: null);
+        var writer = await TreeWriter.LoadAsync(
+            db, [projectId], rows.AllIds.Append(source.ContainerId ?? ""), cancellationToken);
+
+        if (source.ContainerId is { } parentId &&
+            (!writer.Containers.TryGetValue(parentId, out var parent) || parent.ProjectId != projectId))
+        {
+            throw new PanelContainerNotFoundException(projectId, parentId);
+        }
+
+        // Stored content of the container that is no longer in it.
+        var oldSubtree = writer.Containers.TryGetValue(source.Id, out var existing)
+            ? writer.SelfAndDescendants(existing).Select(container => container.Id).ToArray()
+            : [];
+        var staleContainers = oldSubtree.Where(id => !rows.ContainerIds.Contains(id)).ToArray();
+        var incomingPanels = rows.PanelIds.ToArray();
+        var stalePanels = await db.Panels
+            .Where(panel => oldSubtree.Contains(panel.ContainerId) && !incomingPanels.Contains(panel.Id))
+            .Select(panel => panel.Id)
+            .ToListAsync(cancellationToken);
+
+        var changes = await writer.WriteAsync(rows, staleContainers, stalePanels, cancellationToken);
+        await TouchProjectsAsync(db, writer.Affected, changes, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new SavePanelContainerChange(writer.CreatedIds.Contains(source.Id), writer.Affected, changes);
+    }
+
+    public async Task<ProjectChange> ReplacePanelContainersAsync(
+        string projectId,
+        IReadOnlyList<PanelContainer> sources,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await EnsureProjectAsync(db, projectId, cancellationToken);
+
+        var rows = new TreeRows();
+        for (var index = 0; index < sources.Count; index++)
+        {
+            rows.Add(sources[index], parentId: null, projectId, position: index);
+        }
+        var writer = await TreeWriter.LoadAsync(db, [projectId], rows.AllIds, cancellationToken);
+
+        // Containers and panels of the project that are no longer in the model.
+        var staleContainers = writer.Containers.Values
+            .Where(container => container.ProjectId == projectId && !rows.ContainerIds.Contains(container.Id))
+            .Select(container => container.Id)
+            .ToArray();
+        var incomingPanels = rows.PanelIds.ToArray();
+        var stalePanels = await db.Panels
+            .Where(panel => panel.Container!.ProjectId == projectId && !incomingPanels.Contains(panel.Id))
+            .Select(panel => panel.Id)
+            .ToListAsync(cancellationToken);
+
+        var changes = await writer.WriteAsync(rows, staleContainers, stalePanels, cancellationToken);
+        writer.Affected.Add(projectId);
+        await TouchProjectsAsync(db, writer.Affected, changes, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new ProjectChange(writer.Affected, changes);
+    }
+
+    public async Task<ProjectPropertiesResponse> ChangeProjectPropertiesAsync(
+        string projectId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        var updated = await db.Projects
+            .Where(item => item.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.Name, name)
+                .SetProperty(item => item.UpdatedAt, now),
+                cancellationToken);
+
+        if (updated == 0)
+        {
+            throw new ProjectNotFoundException(projectId);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+
+        return new ProjectPropertiesResponse(projectId, name, now, now);
+    }
+
+    public async Task ChangePanelContainerNameAsync(
+        string projectId,
+        string containerId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        var updated = await db.PanelContainers
+            .Where(item => item.Id == containerId && item.ProjectId == projectId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.Name, name)
+                .SetProperty(item => item.UpdatedAt, now),
+                cancellationToken);
+
+        if (updated == 0)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelContainerNotFoundException(projectId, containerId);
+        }
+
+        await db.Projects
+            .Where(item => item.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, now), cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task DeletePanelContainerAsync(
+        string projectId,
+        string containerId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var deleted = await db.PanelContainers
+            .Where(item => item.Id == containerId && item.ProjectId == projectId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        if (deleted == 0)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelContainerNotFoundException(projectId, containerId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await db.Projects
+            .Where(item => item.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, now), cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<AppliedChanges> ApplyChangesAsync(
+        IReadOnlyList<SketchupChange> containers,
+        IReadOnlyList<SketchupChange> panels,
+        IReadOnlyCollection<string> deletedIds,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var rows = new TreeRows();
+        foreach (var change in containers)
+        {
+            rows.Containers.Add(new ContainerRow(
+                change.Id, change.ProjectId, change.ContainerId, change.Name, change.Color,
+                change.Transformation?.ToArray(), Position: null));
+        }
+        foreach (var change in panels)
+        {
+            rows.Panels.Add(new PanelRow(
+                change.Id, change.ContainerId!,
+                change.WidthMm!.Value, change.HeightMm!.Value, change.ThicknessMm!.Value,
+                change.XMm ?? 0, change.YMm ?? 0, change.ZMm ?? 0,
+                change.Transformation?.ToArray(), Position: null));
+        }
+
+        var projectIds = containers.Concat(panels)
+            .Select(change => change.ProjectId)
+            .OfType<string>();
+        var writer = await TreeWriter.LoadAsync(
+            db,
+            projectIds,
+            rows.AllIds
+                .Concat(rows.Containers.Select(row => row.ParentId).OfType<string>())
+                .Concat(rows.Panels.Select(row => row.ContainerId))
+                .Concat(deletedIds),
+            cancellationToken);
+
+        // Deletions run after the upserts, so objects moved out of a deleted container survive.
+        var changes = await writer.WriteAsync(rows, deletedIds, deletedIds, cancellationToken);
+        await TouchProjectsAsync(db, writer.Affected, changes, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new AppliedChanges(new ProjectChange(writer.Affected, changes), writer.Skipped);
+    }
+    
+    #region private methods
+
+    private static async Task EnsureProjectAsync(
+        SketchupLinkDbContext db,
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        if (!await db.Projects.AnyAsync(project => project.Id == projectId, cancellationToken))
+        {
+            throw new ProjectNotFoundException(projectId);
+        }
+    }
+
+    private static async Task TouchProjectsAsync(
+        SketchupLinkDbContext db,
+        IReadOnlyCollection<string> projectIds,
+        SyncChanges changes,
+        CancellationToken cancellationToken)
+    {
+        if (changes.IsEmpty || projectIds.Count == 0)
+        {
+            return;
+        }
+
+        var ids = projectIds.ToArray();
+        var now = DateTimeOffset.UtcNow;
+        await db.Projects
+            .Where(project => ids.Contains(project.Id))
+            .ExecuteUpdateAsync(setters => setters.SetProperty(project => project.UpdatedAt, now), cancellationToken);
+    }
+
+    /// <summary>
+    /// Counts tracked changes of containers and panels. Rows whose only change is UpdatedAt are
+    /// left untouched, so a snapshot without real changes writes nothing.
+    /// </summary>
+    private static SyncChanges CountChanges(SketchupLinkDbContext db)
+    {
+        db.ChangeTracker.DetectChanges();
+        int containersAdded = 0, containersUpdated = 0, containersRemoved = 0;
+        int panelsAdded = 0, panelsUpdated = 0, panelsRemoved = 0;
+
+        foreach (var entry in db.ChangeTracker.Entries().ToArray())
+        {
+            if (entry.Entity is not (PanelContainerEntity or PanelEntity))
+            {
+                continue;
+            }
+
+            var isContainer = entry.Entity is PanelContainerEntity;
+            switch (entry.State)
+            {
+                case EntityState.Added:
+                    if (isContainer) containersAdded++; else panelsAdded++;
+                    break;
+                case EntityState.Deleted:
+                    if (isContainer) containersRemoved++; else panelsRemoved++;
+                    break;
+                case EntityState.Modified:
+                    var changed = entry.Properties.Any(property =>
+                        property.IsModified && property.Metadata.Name != nameof(PanelEntity.UpdatedAt));
+                    if (changed)
+                    {
+                        if (isContainer) containersUpdated++; else panelsUpdated++;
+                    }
+                    else
+                    {
+                        entry.Property(nameof(PanelEntity.UpdatedAt)).IsModified = false;
+                    }
+                    break;
+            }
+        }
+
+        return new SyncChanges(
+            containersAdded, containersUpdated, containersRemoved,
+            panelsAdded, panelsUpdated, panelsRemoved);
+    }
+
+    private sealed record ContainerRow(
+        string Id,
+        string? ProjectId,
+        string? ParentId,
+        string? Name,
+        string? Color,
+        double[]? Transformation,
+        int? Position);
+
+    private sealed record PanelRow(
+        string Id,
+        string ContainerId,
+        double WidthMm,
+        double HeightMm,
+        double ThicknessMm,
+        double XMm,
+        double YMm,
+        double ZMm,
+        double[]? Transformation,
+        int? Position);
+
+    /// <summary>Flat rows of container trees, parents before children.</summary>
+    private sealed class TreeRows
+    {
+        public List<ContainerRow> Containers { get; } = [];
+        public List<PanelRow> Panels { get; } = [];
+
+        public HashSet<string> ContainerIds => Containers.Select(row => row.Id).ToHashSet(StringComparer.Ordinal);
+        public IEnumerable<string> PanelIds => Panels.Select(row => row.Id);
+        public IEnumerable<string> AllIds => Containers.Select(row => row.Id).Concat(PanelIds);
+
+        /// <param name="position">Order among the siblings; null keeps it (appends a new or moved container).</param>
+        public void Add(PanelContainer container, string? parentId, string? projectId, int? position)
+        {
+            Containers.Add(new ContainerRow(
+                container.Id, projectId, parentId, container.Name, container.Color,
+                container.Transformation?.ToArray(), position));
+
+            for (var index = 0; index < container.Panels.Count; index++)
+            {
+                var panel = container.Panels[index];
+                Panels.Add(new PanelRow(
+                    panel.Id, container.Id,
+                    panel.WidthMm, panel.HeightMm, panel.ThicknessMm,
+                    panel.XMm, panel.YMm, panel.ZMm,
+                    panel.Transformation?.ToArray(), index));
+            }
+
+            for (var index = 0; index < container.Containers.Count; index++)
+            {
+                Add(container.Containers[index], container.Id, projectId: null, index);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Writes container and panel rows into one DbContext. All containers of the involved
+    /// projects are tracked in memory, so the tree (parents, project of the root, sibling
+    /// positions) is resolved without extra queries.
+    /// </summary>
+    private sealed class TreeWriter
+    {
+        private readonly SketchupLinkDbContext _db;
+        private readonly HashSet<string> _existingProjects;
+        private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
+
+        private TreeWriter(
+            SketchupLinkDbContext db,
+            HashSet<string> existingProjects,
+            Dictionary<string, PanelContainerEntity> containers)
+        {
+            _db = db;
+            _existingProjects = existingProjects;
+            Containers = containers;
+        }
+
+        public Dictionary<string, PanelContainerEntity> Containers { get; }
+        public HashSet<string> Affected { get; } = new(StringComparer.Ordinal);
+        public List<string> Skipped { get; } = [];
+        public HashSet<string> CreatedIds { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Loads all containers of <paramref name="projectIds"/> and of the projects that
+        /// currently store any of <paramref name="objectIds"/> (containers or panels).
+        /// </summary>
+        public static async Task<TreeWriter> LoadAsync(
+            SketchupLinkDbContext db,
+            IEnumerable<string> projectIds,
+            IEnumerable<string> objectIds,
+            CancellationToken cancellationToken)
+        {
+            var ids = objectIds.Where(id => id.Length > 0).Distinct(StringComparer.Ordinal).ToArray();
+            var related = ids.Length == 0
+                ? []
+                : await db.PanelContainers
+                    .Where(container => ids.Contains(container.Id))
+                    .Select(container => container.ProjectId)
+                    .Union(db.Panels
+                        .Where(panel => ids.Contains(panel.Id))
+                        .Select(panel => panel.Container!.ProjectId))
+                    .ToListAsync(cancellationToken);
+
+            var allProjects = projectIds.Concat(related).Distinct(StringComparer.Ordinal).ToArray();
+            var existing = await db.Projects
+                .Where(project => allProjects.Contains(project.Id))
+                .Select(project => project.Id)
+                .ToListAsync(cancellationToken);
+            var containers = await db.PanelContainers
+                .Where(container => allProjects.Contains(container.ProjectId))
+                .ToDictionaryAsync(container => container.Id, StringComparer.Ordinal, cancellationToken);
+
+            return new TreeWriter(db, existing.ToHashSet(StringComparer.Ordinal), containers);
+        }
+
+        /// <summary>
+        /// Upserts the rows, saves them, then deletes <paramref name="deleteContainerIds"/> (with
+        /// their content) and <paramref name="deletePanelIds"/>. Returns what changed.
+        /// </summary>
+        public async Task<SyncChanges> WriteAsync(
+            TreeRows rows,
+            IReadOnlyCollection<string> deleteContainerIds,
+            IReadOnlyCollection<string> deletePanelIds,
+            CancellationToken cancellationToken)
+        {
+            foreach (var row in rows.Containers)
+            {
+                UpsertContainer(row);
+            }
+            PropagateProjects();
+            await UpsertPanelsAsync(rows.Panels, cancellationToken);
+
+            var changes = CountChanges(_db);
+            await _db.SaveChangesAsync(cancellationToken);
+
+            var (removedContainers, removedPanels) = await DeleteAsync(
+                deleteContainerIds, deletePanelIds, cancellationToken);
+            return changes with
+            {
+                ContainersRemoved = changes.ContainersRemoved + removedContainers,
+                PanelsRemoved = changes.PanelsRemoved + removedPanels
+            };
+        }
+
+        public IEnumerable<PanelContainerEntity> SelfAndDescendants(PanelContainerEntity root)
+        {
+            var children = Containers.Values
+                .Where(container => container.ParentContainerId is not null)
+                .ToLookup(container => container.ParentContainerId!, StringComparer.Ordinal);
+            var result = new List<PanelContainerEntity>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var stack = new Stack<PanelContainerEntity>([root]);
+            while (stack.Count > 0)
+            {
+                var container = stack.Pop();
+                if (!seen.Add(container.Id))
+                {
+                    continue;
+                }
+                result.Add(container);
+                foreach (var child in children[container.Id])
+                {
+                    stack.Push(child);
+                }
+            }
+            return result;
+        }
+
+        private void UpsertContainer(ContainerRow row)
+        {
+            PanelContainerEntity? parent = null;
+            string projectId;
+            if (row.ParentId is not null)
+            {
+                // The parent must be stored (or written earlier in this batch); no cycles.
+                if (!Containers.TryGetValue(row.ParentId, out parent) || IsSelfOrAncestor(row.Id, parent))
+                {
+                    Skipped.Add(row.Id);
+                    return;
+                }
+                projectId = RootOf(parent).ProjectId;
+            }
+            else if (row.ProjectId is not null && _existingProjects.Contains(row.ProjectId))
+            {
+                projectId = row.ProjectId;
+            }
+            else
+            {
+                Skipped.Add(row.Id); // the project was deleted on the server
+                return;
+            }
+
+            var isNew = !Containers.TryGetValue(row.Id, out var container);
+            if (isNew)
+            {
+                container = new PanelContainerEntity { Id = row.Id, ProjectId = projectId, Name = row.Id };
+                _db.PanelContainers.Add(container);
+                CreatedIds.Add(row.Id);
+            }
+            else if (container!.ProjectId != projectId)
+            {
+                Affected.Add(container.ProjectId);
+            }
+
+            var moved = isNew || container!.ParentContainerId != row.ParentId || container.ProjectId != projectId;
+            container!.Position = row.Position ?? (moved ? NextPosition(projectId, row.ParentId, row.Id) : container.Position);
+            Containers[row.Id] = container;
+
+            container.ProjectId = projectId;
+            container.ParentContainerId = row.ParentId;
+            container.ParentContainer = parent;
+            container.Name = row.Name ?? row.Id;
+            container.Color = row.Color;
+            container.Transformation = row.Transformation;
+            container.UpdatedAt = _now;
+            Affected.Add(projectId);
+        }
+
+        /// <summary>Nested containers take the project of their outermost container.</summary>
+        private void PropagateProjects()
+        {
+            foreach (var container in Containers.Values.Where(item => item.ParentContainerId is not null))
+            {
+                var projectId = RootOf(container).ProjectId;
+                if (container.ProjectId != projectId)
+                {
+                    Affected.Add(container.ProjectId);
+                    Affected.Add(projectId);
+                    container.ProjectId = projectId;
+                }
+            }
+        }
+
+        private async Task UpsertPanelsAsync(IReadOnlyList<PanelRow> rows, CancellationToken cancellationToken)
+        {
+            if (rows.Count == 0)
+            {
+                return;
+            }
+
+            var ids = rows.Select(row => row.Id).ToArray();
+            var panels = await _db.Panels
+                .Where(panel => ids.Contains(panel.Id))
+                .ToDictionaryAsync(panel => panel.Id, StringComparer.Ordinal, cancellationToken);
+            var targetIds = rows.Select(row => row.ContainerId).Distinct().ToArray();
+            var nextPosition = await _db.Panels
+                .Where(panel => targetIds.Contains(panel.ContainerId))
+                .GroupBy(panel => panel.ContainerId)
+                .Select(items => new { ContainerId = items.Key, Next = items.Max(panel => panel.Position) + 1 })
+                .ToDictionaryAsync(item => item.ContainerId, item => item.Next, StringComparer.Ordinal, cancellationToken);
+
+            foreach (var row in rows)
+            {
+                if (!Containers.TryGetValue(row.ContainerId, out var container) || Skipped.Contains(row.ContainerId))
+                {
+                    Skipped.Add(row.Id); // its container is not stored (no project, or skipped above)
+                    continue;
+                }
+
+                if (!panels.TryGetValue(row.Id, out var panel))
+                {
+                    panel = new PanelEntity { Id = row.Id, ContainerId = container.Id };
+                    panel.Position = row.Position ?? TakePosition(nextPosition, container.Id);
+                    _db.Panels.Add(panel);
+                    panels[row.Id] = panel;
+                }
+                else if (panel.ContainerId != container.Id)
+                {
+                    if (Containers.TryGetValue(panel.ContainerId, out var previous))
+                    {
+                        Affected.Add(previous.ProjectId);
+                    }
+                    panel.Position = row.Position ?? TakePosition(nextPosition, container.Id);
+                }
+                else if (row.Position is { } position)
+                {
+                    panel.Position = position;
+                }
+
+                panel.Container = container;
+                panel.ContainerId = container.Id;
+                panel.WidthMm = row.WidthMm;
+                panel.HeightMm = row.HeightMm;
+                panel.ThicknessMm = row.ThicknessMm;
+                panel.XMm = row.XMm;
+                panel.YMm = row.YMm;
+                panel.ZMm = row.ZMm;
+                panel.Transformation = row.Transformation;
+                panel.UpdatedAt = _now;
+                Affected.Add(container.ProjectId);
+            }
+        }
+
+        private async Task<(int Containers, int Panels)> DeleteAsync(
+            IReadOnlyCollection<string> containerIds,
+            IReadOnlyCollection<string> panelIds,
+            CancellationToken cancellationToken)
+        {
+            // Containers with their nested containers, as the tree is now (after the upserts).
+            var containerSet = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var id in containerIds)
+            {
+                if (Containers.TryGetValue(id, out var container) && !CreatedIds.Contains(id))
+                {
+                    containerSet.UnionWith(SelfAndDescendants(container).Select(item => item.Id));
+                    Affected.Add(container.ProjectId);
+                }
+            }
+            var containerArray = containerSet.ToArray();
+            var panelArray = panelIds.ToArray();
+            if (containerArray.Length == 0 && panelArray.Length == 0)
+            {
+                return (0, 0);
+            }
+
+            foreach (var containerId in await _db.Panels
+                         .Where(panel => panelArray.Contains(panel.Id))
+                         .Select(panel => panel.ContainerId)
+                         .ToListAsync(cancellationToken))
+            {
+                if (Containers.TryGetValue(containerId, out var container))
+                {
+                    Affected.Add(container.ProjectId);
+                }
+            }
+
+            var removedPanels = await _db.Panels
+                .Where(panel => panelArray.Contains(panel.Id) || containerArray.Contains(panel.ContainerId))
+                .ExecuteDeleteAsync(cancellationToken);
+            var removedContainers = containerArray.Length == 0
+                ? 0
+                : await _db.PanelContainers
+                    .Where(container => containerArray.Contains(container.Id))
+                    .ExecuteDeleteAsync(cancellationToken);
+            return (removedContainers, removedPanels);
+        }
+
+        private int NextPosition(string projectId, string? parentId, string id) =>
+            Containers.Values
+                .Where(container => container.Id != id &&
+                    container.ParentContainerId == parentId &&
+                    (parentId is not null || container.ProjectId == projectId))
+                .Select(container => container.Position)
+                .DefaultIfEmpty(-1)
+                .Max() + 1;
+
+        private PanelContainerEntity RootOf(PanelContainerEntity container)
+        {
+            for (var depth = 0; depth <= MaxDepth * 4 && container.ParentContainerId is { } parentId; depth++)
+            {
+                if (!Containers.TryGetValue(parentId, out var parent))
+                {
+                    break;
+                }
+                container = parent;
+            }
+            return container;
+        }
+
+        private bool IsSelfOrAncestor(string id, PanelContainerEntity? container)
+        {
+            for (var depth = 0; container is not null && depth <= MaxDepth * 4; depth++)
+            {
+                if (container.Id == id)
+                {
+                    return true;
+                }
+                container = container.ParentContainerId is { } parentId
+                    ? Containers.GetValueOrDefault(parentId)
+                    : null;
+            }
+            return false;
+        }
+
+        private static int TakePosition(Dictionary<string, int> next, string key)
+        {
+            var position = next.GetValueOrDefault(key);
+            next[key] = position + 1;
+            return position;
+        }
+    }
+
+    private static IQueryable<ProjectEntity> QueryProjects(SketchupLinkDbContext db) =>
+        db.Projects
+            .AsNoTracking()
+            .AsSplitQuery()
+            .Include(project => project.PanelContainers)
+            .ThenInclude(container => container.Panels);
+
+    private static ProjectResponse Map(ProjectEntity project)
+    {
+        var children = project.PanelContainers
+            .ToLookup(container => container.ParentContainerId ?? string.Empty, StringComparer.Ordinal);
+
+        IReadOnlyList<PanelContainerResponse> MapLevel(string parentId, int depth) =>
+            depth > MaxDepth
+                ? []
+                : children[parentId]
+                    .OrderBy(container => container.Position)
+                    .ThenBy(container => container.Id, StringComparer.Ordinal)
+                    .Select(container => new PanelContainerResponse(
+                        container.Id,
+                        container.Name,
+                        container.Color,
+                        container.Transformation,
+                        container.Panels
+                            .OrderBy(panel => panel.Position)
+                            .ThenBy(panel => panel.Id, StringComparer.Ordinal)
+                            .Select(panel => new PanelResponse(
+                                panel.Id,
+                                panel.WidthMm,
+                                panel.HeightMm,
+                                panel.ThicknessMm,
+                                panel.XMm,
+                                panel.YMm,
+                                panel.ZMm,
+                                panel.Transformation))
+                            .ToArray(),
+                        MapLevel(container.Id, depth + 1)))
+                    .ToArray();
+
+        return new ProjectResponse(
+            project.Id,
+            project.Name,
+            project.CreatedAt,
+            project.UpdatedAt,
+            MapLevel(string.Empty, 1));
+    }
+
+    #endregion
+}

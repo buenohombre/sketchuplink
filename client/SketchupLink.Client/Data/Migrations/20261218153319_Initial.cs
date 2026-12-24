@@ -1,0 +1,114 @@
+﻿using System;
+using Microsoft.EntityFrameworkCore.Migrations;
+
+#nullable disable
+
+namespace SketchupLink.Client.Data
+{
+    /// <inheritdoc />
+    public partial class Initial : Migration
+    {
+        /// <inheritdoc />
+        protected override void Up(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.CreateTable(
+                name: "projects",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_projects", x => x.id);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "panel_containers",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    project_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    parent_container_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: true),
+                    position = table.Column<int>(type: "integer", nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    color = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: true),
+                    transformation = table.Column<double[]>(type: "double precision[]", nullable: true),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_panel_containers", x => x.id);
+                    table.ForeignKey(
+                        name: "fk_panel_containers_panel_containers_parent_container_id",
+                        column: x => x.parent_container_id,
+                        principalTable: "panel_containers",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                    table.ForeignKey(
+                        name: "fk_panel_containers_projects_project_id",
+                        column: x => x.project_id,
+                        principalTable: "projects",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "panels",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    container_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    position = table.Column<int>(type: "integer", nullable: false),
+                    width_mm = table.Column<double>(type: "double precision", nullable: false),
+                    height_mm = table.Column<double>(type: "double precision", nullable: false),
+                    thickness_mm = table.Column<double>(type: "double precision", nullable: false),
+                    x_mm = table.Column<double>(type: "double precision", nullable: false),
+                    y_mm = table.Column<double>(type: "double precision", nullable: false),
+                    z_mm = table.Column<double>(type: "double precision", nullable: false),
+                    transformation = table.Column<double[]>(type: "double precision[]", nullable: true),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_panels", x => x.id);
+                    table.ForeignKey(
+                        name: "fk_panels_panel_containers_container_id",
+                        column: x => x.container_id,
+                        principalTable: "panel_containers",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateIndex(
+                name: "ix_panel_containers_parent_container_id",
+                table: "panel_containers",
+                column: "parent_container_id");
+
+            migrationBuilder.CreateIndex(
+                name: "ix_panel_containers_project_id_parent_container_id_position",
+                table: "panel_containers",
+                columns: new[] { "project_id", "parent_container_id", "position" });
+
+            migrationBuilder.CreateIndex(
+                name: "ix_panels_container_id_position",
+                table: "panels",
+                columns: new[] { "container_id", "position" });
+        }
+
+        /// <inheritdoc />
+        protected override void Down(MigrationBuilder migrationBuilder)
+        {
+            migrationBuilder.DropTable(
+                name: "panels");
+
+            migrationBuilder.DropTable(
+                name: "panel_containers");
+
+            migrationBuilder.DropTable(
+                name: "projects");
+        }
+    }
+}
