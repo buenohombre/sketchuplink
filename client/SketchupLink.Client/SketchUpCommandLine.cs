@@ -6,11 +6,13 @@ namespace SketchupLink.Client;
 
 public static class SketchUpCommandLine
 {
-    public static async Task RunAsync()
+    public static async Task RunAsync(CancellationToken cancellationToken)
     {
         SketchUpSession? session = null;
         while (session is null)
         {
+            cancellationToken.ThrowIfCancellationRequested();
+
             try
             {
                 session = await SketchUpSession.CreateAsync();
@@ -19,7 +21,7 @@ public static class SketchUpCommandLine
             catch (Exception error)
             {
                 Console.WriteLine($"Waiting for SketchUp bridge: {error.Message}");
-                await Task.Delay(TimeSpan.FromSeconds(2));
+                await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
             }
         }
 
@@ -31,7 +33,7 @@ public static class SketchUpCommandLine
             "delete-object <id>";
         Console.WriteLine(usage);
 
-        while (true)
+        while (!cancellationToken.IsCancellationRequested)
         {
             Console.Write("SU> ");
             var input = Console.ReadLine();

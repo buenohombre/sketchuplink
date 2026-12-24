@@ -51,7 +51,11 @@ try
         return 0;
     }
 
-    await SketchUpCommandLine.RunAsync();
+    await SketchUpCommandLine.RunAsync(app.Lifetime.ApplicationStopping);
+}
+catch (OperationCanceledException)
+{
+    Console.WriteLine("SketchUp Link canceled.");
 }
 catch (Exception error)
 {
