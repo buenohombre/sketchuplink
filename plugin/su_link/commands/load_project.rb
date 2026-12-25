@@ -34,6 +34,7 @@ module SketchupLink
         raise ArgumentError, "Duplicate IDs in the project: #{duplicates.first(5).join(', ')}." unless duplicates.empty?
 
         model = Sketchup.active_model
+        SketchupLink.observe_selection(model)
         registry = SketchupLink.object_registry
         created = []
 
@@ -84,6 +85,10 @@ module SketchupLink
             width_mm: item['width_mm'],
             height_mm: item['height_mm'],
             thickness_mm: item['thickness_mm'],
+            edge_front_mm: item['edge_front_mm'],
+            edge_back_mm: item['edge_back_mm'],
+            edge_left_mm: item['edge_left_mm'],
+            edge_right_mm: item['edge_right_mm'],
             container_id: container.id,
             create_geometry: false
           )
@@ -129,6 +134,9 @@ module SketchupLink
             ids << panel['id']
             %w[width_mm height_mm thickness_mm].each { |name| validate_positive_number!(panel[name], name) }
             %w[x_mm y_mm z_mm].each { |name| validate_number!(panel.fetch(name, 0), name) }
+            Panel::EDGE_PROPERTIES.each do |name|
+              validate_positive_number!(panel[name], name) unless panel[name].nil?
+            end
             validate_transformation!(panel['transformation'], panel['id'])
           end
 

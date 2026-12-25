@@ -14,11 +14,61 @@ const id = computed(() => props.container.id)
 const expanded = computed(() => !!tree.expanded[id.value])
 const hidden = computed(() => !!tree.hiddenObjects[id.value])
 const size = computed(() => tree.panelSize(id.value))
+
+const EDGE_PRESETS = [0.4, 1, 2]
+const EDGE_SIDES = [
+  { key: 'edge_front_mm', short: 'Ш1', label: 'Ш1 (передний торец, -Y)' },
+  { key: 'edge_back_mm', short: 'Ш2', label: 'Ш2 (задний торец, +Y)' },
+  { key: 'edge_left_mm', short: 'В1', label: 'В1 (левый торец, -X)' },
+  { key: 'edge_right_mm', short: 'В2', label: 'В2 (правый торец, +X)' },
+]
+const ROTATE_AXES = [
+  { axis: 'x', label: 'X', title: 'Повернуть на 90° вокруг оси X (красной); Shift+клик: −90°' },
+  { axis: 'y', label: 'Y', title: 'Повернуть на 90° вокруг оси Y (зелёной); Shift+клик: −90°' },
+  { axis: 'z', label: 'Z', title: 'Повернуть на 90° вокруг оси Z (синей); Shift+клик: −90°' },
+]
+
+const hasAnyEdge = (panel) => EDGE_SIDES.some((side) => panel[side.key] != null)
+const allEdgesMatchActive = (panel) => {
+  const active = Number(tree.edgeThicknessMm)
+  return EDGE_SIDES.every((side) => panel[side.key] != null && Math.abs(panel[side.key] - active) < 0.001)
+}
+const edgePreviewStyle = (panel) => {
+  const colorFor = (value) => {
+    const tier = tree.edgeTier(value)
+    if (tier === 'thin') return '#38bdf8'
+    if (tier === 'medium') return '#facc15'
+    if (tier === 'thick') return '#f43f5e'
+    return '#354052'
+  }
+  const widthFor = (value) => (value == null ? '1px' : value > 1.2 ? '3px' : '2px')
+  const styleFor = (value) => (value == null ? 'dashed' : 'solid')
+  return {
+    borderBottomColor: colorFor(panel.edge_front_mm),
+    borderBottomWidth: widthFor(panel.edge_front_mm),
+    borderBottomStyle: styleFor(panel.edge_front_mm),
+    borderTopColor: colorFor(panel.edge_back_mm),
+    borderTopWidth: widthFor(panel.edge_back_mm),
+    borderTopStyle: styleFor(panel.edge_back_mm),
+    borderLeftColor: colorFor(panel.edge_left_mm),
+    borderLeftWidth: widthFor(panel.edge_left_mm),
+    borderLeftStyle: styleFor(panel.edge_left_mm),
+    borderRightColor: colorFor(panel.edge_right_mm),
+    borderRightWidth: widthFor(panel.edge_right_mm),
+    borderRightStyle: styleFor(panel.edge_right_mm),
+  }
+}
+const edgePreviewTitle = (panel) => {
+  const active = EDGE_SIDES
+    .filter((side) => panel[side.key] != null)
+    .map((side) => `${side.short}: ${tree.formatEdge(panel[side.key])} мм`)
+  return active.length ? `Кромка: ${active.join(', ')}` : 'Без кромки'
+}
 </script>
 
 <template>
   <li class="container-item" :class="{ current: tree.selectedObjectId === container.id, hidden }">
-    <div class="group-card container-card">
+    <div class="group-card container-card" :data-object-id="container.id">
       <button
         class="icon-button"
         type="button"
@@ -193,30 +243,143 @@ const size = computed(() => tree.panelSize(id.value))
           </button>
         </form>
 
+        <div v-if="container.panels.length" class="edge-toolbar">
+          <span class="panel-form-label">Кромка для добавления, мм:</span>
+          <div class="edge-presets" role="group" aria-label="Стандартная толщина кромки">
+            <button
+              v-for="preset in EDGE_PRESETS"
+              :key="preset"
+              class="edge-preset-btn"
+              :class="[`tier-${tree.edgeTier(preset)}`, { active: Math.abs(Number(tree.edgeThicknessMm) - preset) < 0.001 }]"
+              type="button"
+              @click="tree.edgeThicknessMm = preset"
+            >
+              {{ tree.formatEdge(preset) }}
+            </button>
+          </div>
+          <input
+            v-model.number="tree.edgeThicknessMm"
+            class="text-input edge-input"
+            type="number"
+            min="0.1"
+            max="50"
+            step="0.1"
+            aria-label="Толщина кромки, мм"
+            title="Толщина кромки, мм (от 0,1 до 50)"
+          />
+        </div>
+
         <div v-if="container.panels.length" class="panel-table-wrap">
           <table class="panel-table">
             <thead>
               <tr>
                 <th scope="col">#</th>
                 <th scope="col">Ш × В × Т, мм</th>
-                <th scope="col">Положение X; Y; Z, мм</th>
-                <th scope="col">ID</th>
+                <th scope="col">Кромка</th>
+                <th scope="col">Поворот 90°</th>
               </tr>
             </thead>
             <tbody>
               <tr
                 v-for="(panel, index) in container.panels"
                 :key="panel.id"
-                :class="{ current: tree.selectedObjectId === panel.id }"
+                :data-object-id="panel.id"
+                :class="{ current: tree.selectedObjectId === panel.id, 'panel-updating': !!tree.panelBusy[panel.id] }"
                 tabindex="0"
                 title="Выбрать панель в SketchUp"
                 @click="tree.select(panel.id)"
                 @keydown.enter.prevent="tree.select(panel.id)"
               >
-                <td>{{ index + 1 }}</td>
-                <td class="numeric">{{ tree.formatSize(panel) }}</td>
-                <td class="numeric">{{ tree.formatPosition(panel) }}</td>
-                <td class="panel-id">{{ panel.id }}</td>
+                <td class="panel-index">{{ index + 1 }}</td>
+                <td class="numeric">
+                  <div class="panel-size-main">{{ tree.formatSize(panel) }}</div>
+                  <div
+                    v-if="tree.formatCutSize(panel)"
+                    class="panel-size-cut"
+                    title="Размер заготовки под распил (с вычетом толщины кромки)"
+                  >
+                    пил {{ tree.formatCutSize(panel) }}
+                  </div>
+                </td>
+                <td class="edge-cell-td">
+                  <div class="edge-cell">
+                    <span
+                      class="edge-preview"
+                      :style="edgePreviewStyle(panel)"
+                      :title="edgePreviewTitle(panel)"
+                      aria-hidden="true"
+                    ></span>
+                    <div class="edge-buttons" role="group" aria-label="Кромка по сторонам панели">
+                      <button
+                        v-for="side in EDGE_SIDES"
+                        :key="side.key"
+                        class="edge-btn"
+                        :class="panel[side.key] != null ? ['has-edge', `tier-${tree.edgeTier(panel[side.key])}`] : 'no-edge'"
+                        type="button"
+                        :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
+                        :title="panel[side.key] != null
+                          ? `Убрать кромку ${tree.formatEdge(panel[side.key])} мм — ${side.label}`
+                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм — ${side.label}`"
+                        :aria-label="panel[side.key] != null
+                          ? `Убрать кромку ${tree.formatEdge(panel[side.key])} мм со стороны ${side.short}`
+                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм на сторону ${side.short}`"
+                        @click.stop="tree.togglePanelEdge(container, panel, side.key)"
+                      >
+                        <template v-if="panel[side.key] != null">
+                          <span class="edge-side-code">{{ side.short }}</span>
+                          <span class="edge-side-val">{{ tree.formatEdge(panel[side.key]) }}</span>
+                          <span class="edge-side-x" aria-hidden="true">×</span>
+                        </template>
+                        <template v-else>
+                          <span class="edge-side-plus" aria-hidden="true">+</span>
+                          <span class="edge-side-code">{{ side.short }}</span>
+                        </template>
+                      </button>
+                      <button
+                        class="edge-batch-btn edge-batch-all"
+                        type="button"
+                        :disabled="!!tree.busy || !!tree.panelBusy[panel.id] || !tree.isValidEdgeThickness(tree.edgeThicknessMm) || allEdgesMatchActive(panel)"
+                        :title="`Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм на все 4 торца`"
+                        aria-label="Добавить кромку на все 4 торца"
+                        @click.stop="tree.addAllPanelEdges(container, panel)"
+                      >
+                        +4
+                      </button>
+                      <button
+                        v-if="hasAnyEdge(panel)"
+                        class="edge-batch-btn edge-batch-clear"
+                        type="button"
+                        :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
+                        title="Удалить всю кромку с панели"
+                        aria-label="Удалить всю кромку с панели"
+                        @click.stop="tree.clearPanelEdges(container, panel)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+                </td>
+                <td class="rotate-cell-td">
+                  <div class="rotate-buttons" role="group" aria-label="Повернуть панель на 90 градусов">
+                    <button
+                      v-for="item in ROTATE_AXES"
+                      :key="item.axis"
+                      class="rotate-btn"
+                      :class="`axis-${item.axis}`"
+                      type="button"
+                      :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
+                      :title="item.title"
+                      :aria-label="`Повернуть панель на 90 градусов вокруг оси ${item.label}`"
+                      @click.stop="tree.rotatePanel(container, panel, item.axis, $event.shiftKey ? -90 : 90)"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M13 8a5 5 0 1 1-1.5-3.6" />
+                        <path d="M13 2.5v3h-3" />
+                      </svg>
+                      <span>{{ item.label }}</span>
+                    </button>
+                  </div>
+                </td>
               </tr>
             </tbody>
           </table>

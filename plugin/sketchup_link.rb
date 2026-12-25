@@ -11,6 +11,7 @@ require_relative 'su_link/objects/panel'
 require_relative 'su_link/objects/panel_container'
 require_relative 'su_link/object_registry'
 require_relative 'su_link/sync_queue'
+require_relative 'su_link/selection_notifier'
 require_relative 'su_link/project_sync'
 require_relative 'su_link/observers'
 require_relative 'su_link/commands/open_session'
@@ -32,6 +33,7 @@ require_relative 'su_link/commands/add_project_panel'
 require_relative 'su_link/commands/select_object'
 require_relative 'su_link/commands/set_object_visibility'
 require_relative 'su_link/commands/copy_project_panel_container'
+require_relative 'su_link/commands/rotate_panel'
 
 module SketchupLink
   DEFAULT_WIDTH_MM = 600
@@ -40,6 +42,8 @@ module SketchupLink
 
   HOST = '127.0.0.1'
   PORT = 43125
+  IDLE_POLL_SECONDS = 0.05
+  HOT_WINDOW_SECONDS = 0.5
   # load_project sends a whole project in one request (about 0.5 KB per panel).
   MAX_REQUEST_BYTES = 8 * 1024 * 1024
   MAX_SESSIONS = 32
@@ -63,12 +67,14 @@ module SketchupLink
     'add_project_panel' => Commands::AddProjectPanel,
     'select_object' => Commands::SelectObject,
     'set_object_visibility' => Commands::SetObjectVisibility,
-    'copy_project_panel_container' => Commands::CopyProjectPanelContainer
+    'copy_project_panel_container' => Commands::CopyProjectPanelContainer,
+    'rotate_panel' => Commands::RotatePanel
   }.freeze
 
   @request_queue ||= Queue.new
   @session_tokens ||= {}
   @objects ||= ObjectRegistry.new
+  @hot_until ||= 0.0
 
   class << self
     def object_registry
@@ -85,14 +91,22 @@ module SketchupLink
       return unless model
 
       @model_observer ||= Observers::ModelObserver.new
-      @observed_models ||= {}.compare_by_identity
-      unless @observed_models[model]
-        model.add_observer(@model_observer)
-        @observed_models[model] = true
-      end
+      model.remove_observer(@model_observer)
+      model.add_observer(@model_observer)
+      observe_selection(model)
       @objects.reload_from_model(model)
+      SelectionNotifier.schedule
     rescue StandardError => error
       puts "SketchUp Link could not load objects from the model: #{error.class}: #{error.message}"
+    end
+
+    def observe_selection(model = Sketchup.active_model)
+      selection = model&.selection
+      return unless selection
+
+      @selection_observer ||= Observers::SelectionObserver.new
+      selection.remove_observer(@selection_observer)
+      selection.add_observer(@selection_observer)
     end
 
     def observe_entities(entities)
@@ -105,13 +119,15 @@ module SketchupLink
     end
 
     def start_bridge
+      observe_selection(Sketchup.active_model)
       return true if @server
 
       server = TCPServer.new(HOST, PORT)
       @session_tokens.clear
       @server = server
-      @timer_id = UI.start_timer(0.1, true) { process_next_request }
+      @hot_until = 0.0
       @server_thread = Thread.new(server) { |tcp_server| accept_commands(tcp_server) }
+      schedule_next_poll
       true
     rescue Errno::EADDRINUSE
       @server = nil
@@ -123,6 +139,7 @@ module SketchupLink
 
       @server.close
       @server = nil
+      @hot_until = 0.0
       @session_tokens.clear
       UI.stop_timer(@timer_id) if @timer_id
       @timer_id = nil
@@ -227,8 +244,19 @@ module SketchupLink
       client.close unless client.closed?
     end
 
+    def schedule_next_poll
+      return unless @server
+
+      UI.stop_timer(@timer_id) if @timer_id
+      now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      delay = (!@request_queue.empty? || now < (@hot_until || 0.0)) ? 0.0 : IDLE_POLL_SECONDS
+      @timer_id = UI.start_timer(delay, false) { process_next_request }
+    end
+
     def process_next_request
+      @timer_id = nil
       request, reply_queue = @request_queue.pop(true)
+      @hot_until = Process.clock_gettime(Process::CLOCK_MONOTONIC) + HOT_WINDOW_SECONDS
       reply_queue << execute_request(request)
       # Commands may register objects after their operation was committed.
       SyncQueue.flush
@@ -237,6 +265,8 @@ module SketchupLink
     rescue StandardError => error
       puts "SketchUp Link command failed: #{error.class}: #{error.message}"
       reply_queue << { ok: false, error: error.message } if reply_queue
+    ensure
+      schedule_next_poll
     end
 
     def execute_request(request)

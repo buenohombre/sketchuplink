@@ -59,6 +59,22 @@ public interface ISketchupBridgeClient
         string? color,
         CancellationToken cancellationToken);
 
+    /// <summary>Updates edge banding thicknesses (mm, null = no edge banding) of a panel in SketchUp.</summary>
+    Task<Panel> UpdatePanelEdgesAsync(
+        string panelId,
+        double? edgeFrontMm,
+        double? edgeBackMm,
+        double? edgeLeftMm,
+        double? edgeRightMm,
+        CancellationToken cancellationToken);
+
+    /// <summary>Rotates a panel in place in SketchUp around its center along the given axis (<c>x</c>, <c>y</c> or <c>z</c>).</summary>
+    Task<Panel> RotatePanelAsync(
+        string panelId,
+        string axis,
+        double angleDeg,
+        CancellationToken cancellationToken);
+
     /// <summary>Deletes a PanelContainer (with its content) or a panel from SketchUp.</summary>
     Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken);
 

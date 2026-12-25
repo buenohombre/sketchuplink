@@ -11,6 +11,8 @@ public sealed class ProjectService(
 {
     public const int MaxPanels = 10_000;
     public const double MaxPanelSizeMm = 100_000;
+    public const double MinEdgeThicknessMm = 0.1;
+    public const double MaxEdgeThicknessMm = 50;
 
     // Saves from the web UI and automatic syncs from SketchUp may arrive at the same time;
     // they change the same containers, so they are applied one by one.
@@ -117,6 +119,89 @@ public sealed class ProjectService(
             container with { ContainerId = parentId.Length == 0 ? null : parentId },
             "Новая панель",
             cancellationToken);
+    }
+
+    public Task<ProjectResponse> UpdatePanelEdgesAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        UpdatePanelEdgesRequest request,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var container = project.FindContainer(containerId)
+                ?? throw new PanelContainerNotFoundException(projectId, containerId);
+            var panel = container.Panels.FirstOrDefault(item => item.Id == panelId)
+                ?? throw new PanelNotFoundException(projectId, containerId, panelId);
+
+            var front = NormalizeEdge(request.EdgeFrontMm, "edge_front_mm");
+            var back = NormalizeEdge(request.EdgeBackMm, "edge_back_mm");
+            var left = NormalizeEdge(request.EdgeLeftMm, "edge_left_mm");
+            var right = NormalizeEdge(request.EdgeRightMm, "edge_right_mm");
+            ValidatePanelEdges(panel.Id, panel.WidthMm, panel.HeightMm, front, back, left, right);
+
+            try
+            {
+                await sketchupBridgeClient.UpdatePanelEdgesAsync(
+                    panelId, front, back, left, right, cancellationToken);
+            }
+            catch (SketchupBridgeUnavailableException)
+            {
+                // SketchUp is not connected; the edge banding will be applied when the project is loaded.
+            }
+            catch (InvalidOperationException)
+            {
+                // The panel is not currently loaded in the active SketchUp model.
+            }
+
+            await repository.UpdatePanelEdgesAsync(
+                projectId, containerId, panelId, front, back, left, right, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        }, cancellationToken);
+
+    public Task<ProjectResponse> RotatePanelAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        RotatePanelRequest request,
+        CancellationToken cancellationToken)
+    {
+        var axis = request.Axis?.Trim().ToLowerInvariant();
+        if (axis is not ("x" or "y" or "z"))
+        {
+            throw new ArgumentException("axis must be 'x', 'y' or 'z'.", nameof(request));
+        }
+        if (!double.IsFinite(request.AngleDeg) || request.AngleDeg == 0)
+        {
+            throw new ArgumentException("angle_deg must be a non-zero finite number.", nameof(request));
+        }
+
+        return WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var container = project.FindContainer(containerId)
+                ?? throw new PanelContainerNotFoundException(projectId, containerId);
+            if (!container.Panels.Any(item => item.Id == panelId))
+            {
+                throw new PanelNotFoundException(projectId, containerId, panelId);
+            }
+
+            var rotated = await sketchupBridgeClient.RotatePanelAsync(
+                panelId, axis, request.AngleDeg, cancellationToken);
+            await repository.UpdatePanelPlacementAsync(
+                projectId,
+                containerId,
+                panelId,
+                rotated.XMm,
+                rotated.YMm,
+                rotated.ZMm,
+                rotated.Transformation?.ToArray(),
+                cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        }, cancellationToken);
     }
 
     public async Task<SavePanelContainerResult> CopyPanelContainerAsync(
@@ -436,6 +521,14 @@ public sealed class ProjectService(
                     {
                         throw new ArgumentException($"Panel {change.Id}: sizes must be positive and coordinates finite.");
                     }
+                    ValidatePanelEdges(
+                        change.Id,
+                        change.WidthMm!.Value,
+                        change.HeightMm!.Value,
+                        NormalizeEdge(change.EdgeFrontMm, "edge_front_mm"),
+                        NormalizeEdge(change.EdgeBackMm, "edge_back_mm"),
+                        NormalizeEdge(change.EdgeLeftMm, "edge_left_mm"),
+                        NormalizeEdge(change.EdgeRightMm, "edge_right_mm"));
                     panels.Add(change);
                     break;
 
@@ -590,6 +683,14 @@ public sealed class ProjectService(
                 {
                     throw new ArgumentException($"Panel {panel.Id}: sizes must be positive and coordinates finite.");
                 }
+                ValidatePanelEdges(
+                    panel.Id,
+                    panel.WidthMm,
+                    panel.HeightMm,
+                    NormalizeEdge(panel.EdgeFrontMm, "edge_front_mm"),
+                    NormalizeEdge(panel.EdgeBackMm, "edge_back_mm"),
+                    NormalizeEdge(panel.EdgeLeftMm, "edge_left_mm"),
+                    NormalizeEdge(panel.EdgeRightMm, "edge_right_mm"));
             }
 
             panelCount += panels.Count;
@@ -609,6 +710,41 @@ public sealed class ProjectService(
     }
 
     private static bool IsPositive(double value) => double.IsFinite(value) && value > 0;
+
+    private static double? NormalizeEdge(double? value, string name)
+    {
+        if (value is null)
+        {
+            return null;
+        }
+        if (!double.IsFinite(value.Value) || value.Value < MinEdgeThicknessMm || value.Value > MaxEdgeThicknessMm)
+        {
+            throw new ArgumentException(
+                $"{name} must be between {MinEdgeThicknessMm} and {MaxEdgeThicknessMm} mm.");
+        }
+        return Math.Round(value.Value, 2);
+    }
+
+    private static void ValidatePanelEdges(
+        string panelId,
+        double widthMm,
+        double heightMm,
+        double? front,
+        double? back,
+        double? left,
+        double? right)
+    {
+        if ((left ?? 0) + (right ?? 0) >= widthMm)
+        {
+            throw new ArgumentException(
+                $"Panel {panelId}: combined left and right edge banding must be smaller than width_mm.");
+        }
+        if ((front ?? 0) + (back ?? 0) >= heightMm)
+        {
+            throw new ArgumentException(
+                $"Panel {panelId}: combined front and back edge banding must be smaller than height_mm.");
+        }
+    }
 
     private static void ValidateId(string? id, HashSet<string> ids, string type)
     {

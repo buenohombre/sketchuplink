@@ -27,6 +27,7 @@ builder.Services.AddDbContextFactory<SketchupLinkDbContext>(options => options
 builder.Services.AddSingleton<IProjectRepository, ProjectRepository>();
 builder.Services.AddSingleton<ProjectStore>();
 builder.Services.AddSingleton<SyncStatusService>();
+builder.Services.AddSingleton<SketchupSelectionService>();
 builder.Services.AddHostedService<ProjectStoreInitializer>();
 builder.Services.AddSingleton<ISketchupBridgeClient, SketchupBridgeClient>();
 builder.Services.AddSingleton<IProjectService, ProjectService>();

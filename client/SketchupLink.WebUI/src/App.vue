@@ -25,6 +25,26 @@ const panelSizes = reactive({})
 const panelSize = (containerId) => (panelSizes[containerId] ??= { ...DEFAULT_PANEL_SIZE })
 const isValidSize = (size) =>
   [size.width_mm, size.height_mm, size.thickness_mm].every((value) => Number(value) > 0)
+
+// Active edge banding thickness (mm) applied when adding banding to a panel side.
+const EDGE_THICKNESS_KEY = 'sketchupLink.edgeThicknessMm'
+const storedEdgeThickness = Number(localStorage.getItem(EDGE_THICKNESS_KEY))
+const edgeThicknessMm = ref(
+  Number.isFinite(storedEdgeThickness) && storedEdgeThickness >= 0.1 && storedEdgeThickness <= 50
+    ? storedEdgeThickness
+    : 0.4,
+)
+watch(edgeThicknessMm, (value) => {
+  const num = Number(value)
+  if (Number.isFinite(num) && num >= 0.1 && num <= 50) {
+    localStorage.setItem(EDGE_THICKNESS_KEY, String(num))
+  }
+})
+const isValidEdgeThickness = (value) => {
+  const num = Number(value)
+  return Number.isFinite(num) && num >= 0.1 && num <= 50
+}
+const panelBusy = reactive({})
 const loading = ref(false)
 const busy = ref('')
 const error = ref('')
@@ -354,12 +374,109 @@ function renameContainer(container) {
 }
 
 const formatNumber = (value) => Number(value.toFixed(1)).toLocaleString('ru-RU')
+const formatEdge = (value) => Number(Number(value).toFixed(2)).toLocaleString('ru-RU')
 const formatSize = (panel) =>
   `${formatNumber(panel.width_mm)} × ${formatNumber(panel.height_mm)} × ${formatNumber(panel.thickness_mm)}`
-const formatPosition = (panel) =>
-  `${formatNumber(panel.x_mm)}; ${formatNumber(panel.y_mm)}; ${formatNumber(panel.z_mm)}`
+const formatCutSize = (panel) => {
+  const leftRight = (panel.edge_left_mm ?? 0) + (panel.edge_right_mm ?? 0)
+  const frontBack = (panel.edge_front_mm ?? 0) + (panel.edge_back_mm ?? 0)
+  if (leftRight <= 0 && frontBack <= 0) return ''
+  const cutW = panel.width_mm - leftRight
+  const cutH = panel.height_mm - frontBack
+  return `${formatNumber(cutW)} × ${formatNumber(cutH)}`
+}
+const edgeTier = (thickness) => {
+  const value = Number(thickness)
+  if (!Number.isFinite(value) || value <= 0) return ''
+  if (value <= 0.6) return 'thin'
+  if (value <= 1.2) return 'medium'
+  return 'thick'
+}
 const colorOf = (container) =>
   container.color?.startsWith('#') ? container.color : container.color ? `rgb(${container.color})` : '#8993a2'
+
+async function runPanelAction(panelId, task) {
+  panelBusy[panelId] = true
+  error.value = ''
+  try {
+    await task()
+  } catch (caught) {
+    error.value = caught.message
+  } finally {
+    delete panelBusy[panelId]
+  }
+}
+
+function applyProjectUpdate(project, panelId) {
+  selectedProject.value = project
+  selectedObjectId.value = panelId
+  const summary = projects.value.find((item) => item.id === project.id)
+  if (summary) summary.updated_at = project.updated_at
+}
+
+function updatePanelEdges(container, panel, edges) {
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/edges`,
+      {
+        edge_front_mm: edges.edge_front_mm ?? null,
+        edge_back_mm: edges.edge_back_mm ?? null,
+        edge_left_mm: edges.edge_left_mm ?? null,
+        edge_right_mm: edges.edge_right_mm ?? null,
+      },
+    )
+    applyProjectUpdate(project, panel.id)
+  })
+}
+
+function togglePanelEdge(container, panel, sideKey) {
+  const current = panel[sideKey]
+  if (current == null && !isValidEdgeThickness(edgeThicknessMm.value)) {
+    error.value = 'Укажите толщину кромки от 0,1 до 50 мм.'
+    return
+  }
+  const nextEdges = {
+    edge_front_mm: panel.edge_front_mm ?? null,
+    edge_back_mm: panel.edge_back_mm ?? null,
+    edge_left_mm: panel.edge_left_mm ?? null,
+    edge_right_mm: panel.edge_right_mm ?? null,
+    [sideKey]: current == null ? Number(edgeThicknessMm.value) : null,
+  }
+  return updatePanelEdges(container, panel, nextEdges)
+}
+
+function addAllPanelEdges(container, panel) {
+  if (!isValidEdgeThickness(edgeThicknessMm.value)) {
+    error.value = 'Укажите толщину кромки от 0,1 до 50 мм.'
+    return
+  }
+  const thickness = Number(edgeThicknessMm.value)
+  return updatePanelEdges(container, panel, {
+    edge_front_mm: thickness,
+    edge_back_mm: thickness,
+    edge_left_mm: thickness,
+    edge_right_mm: thickness,
+  })
+}
+
+function clearPanelEdges(container, panel) {
+  return updatePanelEdges(container, panel, {
+    edge_front_mm: null,
+    edge_back_mm: null,
+    edge_left_mm: null,
+    edge_right_mm: null,
+  })
+}
+
+function rotatePanel(container, panel, axis, angleDeg = 90) {
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/rotate`,
+      { axis, angle_deg: angleDeg },
+    )
+    applyProjectUpdate(project, panel.id)
+  })
+}
 
 function clearHiddenObjects() {
   for (const key of Object.keys(hiddenObjects)) {
@@ -460,6 +577,7 @@ function saveSelectedContainer() {
 
 provide('containerTree', reactive({
   busy,
+  panelBusy,
   selectedObjectId,
   selecting,
   expanded,
@@ -471,6 +589,8 @@ provide('containerTree', reactive({
   renameName,
   panelSize,
   isValidSize,
+  edgeThicknessMm,
+  isValidEdgeThickness,
   toggle,
   openChildForm,
   closeChildForm,
@@ -483,11 +603,17 @@ provide('containerTree', reactive({
   renameContainer,
   deleteContainer,
   copy: copyContainer,
+  togglePanelEdge,
+  addAllPanelEdges,
+  clearPanelEdges,
+  rotatePanel,
   colorOf,
   formatPanels,
   formatContainers,
   formatSize,
-  formatPosition,
+  formatCutSize,
+  formatEdge,
+  edgeTier,
 }))
 
 function deleteProject(project) {
@@ -512,8 +638,72 @@ const syncStatus = ref(null)
 const syncConnected = ref(false)
 const MIN_SYNCING_MS = 700 // keep "syncing" visible long enough to notice
 let syncEvents = null
+let selectionEvents = null
 let syncingShownAt = 0
 let pendingStatusTimer = 0
+let latestSketchupSelection = null
+
+function findAncestorContainerIds(containers, targetId, ancestors = []) {
+  for (const container of containers ?? []) {
+    if (container.id === targetId) return ancestors
+    if (container.panels?.some((panel) => panel.id === targetId)) {
+      return [...ancestors, container.id]
+    }
+    const found = findAncestorContainerIds(container.containers, targetId, [...ancestors, container.id])
+    if (found) return found
+  }
+  return null
+}
+
+async function applySketchupSelection(selection) {
+  latestSketchupSelection = selection
+  const objectId = selection?.object_id ?? ''
+  const projectId = selection?.project_id ?? ''
+
+  if (!objectId) {
+    selectedObjectId.value = ''
+    return
+  }
+
+  if (projectId && !projects.value.some((project) => project.id === projectId)) {
+    const result = await request('/api/projects').catch(() => null)
+    if (result) projects.value = result.items
+  }
+
+  if (projectId && selectedId.value !== projectId && projects.value.some((project) => project.id === projectId)) {
+    selectedId.value = projectId
+    await loadSelectedProject().catch(() => null)
+  }
+
+  let ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, objectId)
+  if (!ancestors && selectedId.value) {
+    await loadSelectedProject().catch(() => null)
+    ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, objectId)
+  }
+
+  if (ancestors) {
+    if (containersCollapsed.value) {
+      containersCollapsed.value = false
+      localStorage.setItem(CONTAINERS_COLLAPSED_KEY, '0')
+    }
+    for (const containerId of ancestors) {
+      expanded[containerId] = true
+    }
+  }
+
+  selectedObjectId.value = objectId
+  await nextTick()
+  const element = document.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`)
+  element?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+}
+
+function connectSelectionEvents() {
+  if (!window.EventSource) return
+  selectionEvents = new EventSource('/api/sketchup/selection/stream')
+  selectionEvents.addEventListener('selection', (event) => {
+    applySketchupSelection(JSON.parse(event.data))
+  })
+}
 
 const SYNC_LABELS = {
   idle: 'Синхронизировано',
@@ -567,15 +757,20 @@ function connectSyncEvents() {
   })
 }
 
-onMounted(() => {
-  loadProjects()
-  refreshTimer = window.setInterval(refreshSilently, REFRESH_INTERVAL_MS)
+onMounted(async () => {
   connectSyncEvents()
+  connectSelectionEvents()
+  await loadProjects()
+  if (latestSketchupSelection?.object_id) {
+    await applySketchupSelection(latestSketchupSelection)
+  }
+  refreshTimer = window.setInterval(refreshSilently, REFRESH_INTERVAL_MS)
 })
 onUnmounted(() => {
   window.clearInterval(refreshTimer)
   window.clearTimeout(pendingStatusTimer)
   syncEvents?.close()
+  selectionEvents?.close()
 })
 </script>
 

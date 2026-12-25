@@ -56,6 +56,22 @@ public interface IProjectService
         AddPanelRequest request,
         CancellationToken cancellationToken);
 
+    /// <summary>Updates edge banding thicknesses (mm) on the 4 sides of a panel in SketchUp (if loaded) and PostgreSQL.</summary>
+    Task<ProjectResponse> UpdatePanelEdgesAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        UpdatePanelEdgesRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Rotates a panel in place in SketchUp by 90 degrees (or the requested angle) around the given axis and saves its new placement.</summary>
+    Task<ProjectResponse> RotatePanelAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        RotatePanelRequest request,
+        CancellationToken cancellationToken);
+
     /// <summary>Deep-copies a PanelContainer of the project in SketchUp (template) and saves the copy.</summary>
     Task<SavePanelContainerResult> CopyPanelContainerAsync(
         string projectId,

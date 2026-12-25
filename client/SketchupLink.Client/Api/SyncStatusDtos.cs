@@ -52,6 +52,10 @@ public sealed record SketchupChange(
     double? WidthMm = null,
     double? HeightMm = null,
     double? ThicknessMm = null,
+    double? EdgeFrontMm = null,
+    double? EdgeBackMm = null,
+    double? EdgeLeftMm = null,
+    double? EdgeRightMm = null,
     double? XMm = null,
     double? YMm = null,
     double? ZMm = null)
@@ -68,3 +72,9 @@ public sealed record SketchupChangesRequest(IReadOnlyList<SketchupChange> Change
 /// <param name="Skipped">IDs that could not be stored (their project or container is missing).</param>
 /// <param name="Changes">What changed in PostgreSQL.</param>
 public sealed record SketchupChangesResponse(int Applied, IReadOnlyList<string> Skipped, SyncChanges Changes);
+
+/// <summary>Current SketchUp selection reported by the plugin's SelectionObserver.</summary>
+public sealed record SketchupSelectionRequest(string? ObjectId, string? ProjectId = null);
+
+/// <summary>Current SketchUp selection pushed to the web page over Server-Sent Events.</summary>
+public sealed record SketchupSelectionResponse(string? ObjectId, string? ProjectId, DateTimeOffset UpdatedAt);

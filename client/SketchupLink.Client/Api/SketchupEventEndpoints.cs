@@ -64,25 +64,50 @@ public static class SketchupEventEndpoints
             IOptions<JsonOptions> jsonOptions,
             CancellationToken cancellationToken) =>
             TypedResults.ServerSentEvents(
-                StreamAsync(status, jsonOptions.Value.SerializerOptions, cancellationToken),
+                StreamAsync(status.Changes, jsonOptions.Value.SerializerOptions, cancellationToken),
                 eventType: "status"))
         .WithTags("Sync status")
         .WithName("StreamSyncStatus")
         .WithSummary("Server-Sent Events: the current sync status, then every change");
 
+        app.MapPost("/api/sketchup/selection", Ok<SketchupSelectionResponse> (
+            SketchupSelectionRequest request,
+            SketchupSelectionService selection) =>
+            TypedResults.Ok(selection.Update(request.ObjectId, request.ProjectId)))
+        .WithTags("SketchUp Events")
+        .WithName("ReportSketchupSelection")
+        .WithSummary("Receive the current selection from the plugin's SelectionObserver");
+
+        app.MapGet("/api/sketchup/selection", Ok<SketchupSelectionResponse> (SketchupSelectionService selection) =>
+            TypedResults.Ok(selection.Current))
+        .WithTags("SketchUp Events")
+        .WithName("GetSketchupSelection")
+        .WithSummary("Current SketchUp selection (Panel or PanelContainer ID)");
+
+        app.MapGet("/api/sketchup/selection/stream", (
+            SketchupSelectionService selection,
+            IOptions<JsonOptions> jsonOptions,
+            CancellationToken cancellationToken) =>
+            TypedResults.ServerSentEvents(
+                StreamAsync(selection.Changes, jsonOptions.Value.SerializerOptions, cancellationToken),
+                eventType: "selection"))
+        .WithTags("SketchUp Events")
+        .WithName("StreamSketchupSelection")
+        .WithSummary("Server-Sent Events: the current SketchUp selection, then every change");
+
         return app;
     }
 
-    private static async IAsyncEnumerable<string> StreamAsync(
-        SyncStatusService status,
+    private static async IAsyncEnumerable<string> StreamAsync<T>(
+        IObservable<T> source,
         JsonSerializerOptions options,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var channel = Channel.CreateBounded<SyncStatusResponse>(new BoundedChannelOptions(16)
+        var channel = Channel.CreateBounded<T>(new BoundedChannelOptions(16)
         {
             FullMode = BoundedChannelFullMode.DropOldest
         });
-        using var subscription = status.Changes.Subscribe(item => channel.Writer.TryWrite(item));
+        using var subscription = source.Subscribe(item => channel.Writer.TryWrite(item));
 
         await foreach (var item in channel.Reader.ReadAllAsync(cancellationToken))
         {

@@ -97,6 +97,35 @@ public static class ProjectEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/edges", async Task<Ok<ProjectResponse>> (
+            string id,
+            string containerId,
+            string panelId,
+            UpdatePanelEdgesRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.UpdatePanelEdgesAsync(id, containerId, panelId, request, cancellationToken)))
+        .WithName("UpdatePanelEdges")
+        .WithSummary("Update edge banding thicknesses (mm) on the 4 sides of a panel")
+        .WithDescription("Updates the panel's edge banding in PostgreSQL and, if loaded, rebuilds its visual edge bands in SketchUp.")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/rotate", async Task<Ok<ProjectResponse>> (
+            string id,
+            string containerId,
+            string panelId,
+            RotatePanelRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.RotatePanelAsync(id, containerId, panelId, request, cancellationToken)))
+        .WithName("RotatePanel")
+        .WithSummary("Rotate a panel in place by 90 degrees around the X, Y or Z axis")
+        .WithDescription("Rotates the panel around its center along one of the parent container's axes in SketchUp and saves its new transformation.")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
         projects.MapPost("/{id}/panel-containers/{containerId}/copy", async Task<Created<SavePanelContainerResult>> (
             string id,
             string containerId,

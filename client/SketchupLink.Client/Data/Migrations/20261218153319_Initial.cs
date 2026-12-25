@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -65,6 +65,10 @@ namespace SketchupLink.Client.Data
                     width_mm = table.Column<double>(type: "double precision", nullable: false),
                     height_mm = table.Column<double>(type: "double precision", nullable: false),
                     thickness_mm = table.Column<double>(type: "double precision", nullable: false),
+                    edge_front_mm = table.Column<double>(type: "double precision", nullable: true),
+                    edge_back_mm = table.Column<double>(type: "double precision", nullable: true),
+                    edge_left_mm = table.Column<double>(type: "double precision", nullable: true),
+                    edge_right_mm = table.Column<double>(type: "double precision", nullable: true),
                     x_mm = table.Column<double>(type: "double precision", nullable: false),
                     y_mm = table.Column<double>(type: "double precision", nullable: false),
                     z_mm = table.Column<double>(type: "double precision", nullable: false),

@@ -57,6 +57,10 @@ public sealed record PanelResponse(
     double WidthMm,
     double HeightMm,
     double ThicknessMm,
+    double? EdgeFrontMm,
+    double? EdgeBackMm,
+    double? EdgeLeftMm,
+    double? EdgeRightMm,
     double XMm,
     double YMm,
     double ZMm,
@@ -96,3 +100,13 @@ public sealed record SetObjectVisibilityResult(string Id, bool Visible);
 public sealed record ChangeProjectPropertiesRequest(string Name);
 
 public sealed record ChangePanelContainerPropertiesRequest(string Name);
+
+/// <summary>Edge banding thickness in millimetres for each of the 4 panel sides (null = no edge banding).</summary>
+public sealed record UpdatePanelEdgesRequest(
+    double? EdgeFrontMm,
+    double? EdgeBackMm,
+    double? EdgeLeftMm,
+    double? EdgeRightMm);
+
+/// <summary>Rotates a panel around one of the parent container's axes (<c>x</c>, <c>y</c> or <c>z</c>).</summary>
+public sealed record RotatePanelRequest(string Axis, double AngleDeg = 90);

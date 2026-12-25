@@ -45,10 +45,10 @@ Run the helper script [control_su.ps1](./scripts/control_su.ps1) in PowerShell w
   Calls `SketchupLink.show_panel_containers_page` automatically right after startup. (Can also be used without `-StartBridge`.)
 
 - **Important when running from an agent tool (`run_command`)**:
-  Non-daemon tool commands terminate child processes when they exit. To keep SketchUp running after launch across subsequent commands, pass `-KeepAlive` and run the command with `IsDaemon: true` (e.g., `WaitMsBeforeAsync: 10000`):
+  Non-daemon tool commands terminate child processes when they exit. To keep SketchUp running after launch across subsequent commands, pass `-KeepAlive` and run the command with `IsDaemon: true` and `WaitMsBeforeAsync: 500` (fire-and-forget; do not wait or poll status afterward). By default, include `-StartBridge -OpenPanelContainers`:
 
   ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/start-stop-su/scripts/control_su.ps1" -Action start -StartBridge -KeepAlive
+  powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/start-stop-su/scripts/control_su.ps1" -Action start -StartBridge -OpenPanelContainers -KeepAlive
   ```
 
   When you later run `-Action stop` in a normal command, SketchUp closes and the daemon task finishes cleanly.

@@ -78,6 +78,32 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
+    public Task<Panel> UpdatePanelEdgesAsync(
+        string panelId,
+        double? edgeFrontMm,
+        double? edgeBackMm,
+        double? edgeLeftMm,
+        double? edgeRightMm,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(
+            session => new UpdatePanelCommand(panelId)
+                .Set("edge_front_mm", edgeFrontMm)
+                .Set("edge_back_mm", edgeBackMm)
+                .Set("edge_left_mm", edgeLeftMm)
+                .Set("edge_right_mm", edgeRightMm)
+                .ExecuteAsync(session, cancellationToken),
+            cancellationToken);
+
+    public Task<Panel> RotatePanelAsync(
+        string panelId,
+        string axis,
+        double angleDeg,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(
+            session => new RotatePanelCommand(panelId, axis, angleDeg)
+                .ExecuteAsync(session, cancellationToken),
+            cancellationToken);
+
     public Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new DeleteObjectCommand(id).ExecuteAsync(session, cancellationToken),

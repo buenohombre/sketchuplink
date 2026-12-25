@@ -2,7 +2,8 @@ require_relative 'base'
 
 module SketchupLink
   module Commands
-    # Updates a Panel (x_mm, y_mm, z_mm, width_mm, height_mm, thickness_mm) or a
+    # Updates a Panel (x_mm, y_mm, z_mm, width_mm, height_mm, thickness_mm,
+    # edge_front_mm, edge_back_mm, edge_left_mm, edge_right_mm) or a
     # PanelContainer (name, color).
     class UpdateObject < Base
       def execute(request)
@@ -16,6 +17,8 @@ module SketchupLink
             validate_positive_number!(value, name)
           elsif Panel::POSITION_PROPERTIES.include?(name)
             validate_number!(value, name)
+          elsif Panel::EDGE_PROPERTIES.include?(name) && !value.nil?
+            validate_positive_number!(value, name)
           end
         end
 

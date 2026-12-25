@@ -70,6 +70,10 @@ module SketchupLink
               width_mm: child.width_mm,
               height_mm: child.height_mm,
               thickness_mm: child.thickness_mm,
+              edge_front_mm: child.edge_front_mm,
+              edge_back_mm: child.edge_back_mm,
+              edge_left_mm: child.edge_left_mm,
+              edge_right_mm: child.edge_right_mm,
               container_id: copy.id,
               create_geometry: false
             )

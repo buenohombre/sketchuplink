@@ -81,5 +81,33 @@ module SketchupLink
         end
       end
     end
+
+    # Attached to model.selection. Notifies the C# server when the user selects or
+    # deselects a Panel or PanelContainer in SketchUp so the WebUI tree stays in sync.
+    class SelectionObserver < Sketchup::SelectionObserver
+      def onSelectionBulkChange(selection)
+        notify(selection)
+      end
+
+      def onSelectionAdded(selection, _entity)
+        notify(selection)
+      end
+
+      def onSelectionRemoved(selection, _entity)
+        notify(selection)
+      end
+
+      def onSelectionCleared(selection)
+        notify(selection)
+      end
+
+      private
+
+      def notify(_selection)
+        Observers.safely('SelectionObserver') do
+          SelectionNotifier.schedule
+        end
+      end
+    end
   end
 end
