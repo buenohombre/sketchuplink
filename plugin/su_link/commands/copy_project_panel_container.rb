@@ -77,6 +77,20 @@ module SketchupLink
               container_id: copy.id,
               create_geometry: false
             )
+            copied_drillings = registry.drillings_for_panel(child.id).map do |src|
+              Drilling.new(
+                id: "drilling-#{SecureRandom.hex(8)}",
+                panel_id: panel.id,
+                face_number: src.face_number,
+                name: src.name,
+                preset: src.preset,
+                applied: src.applied,
+                position: src.position,
+                line: src.line ? src.line.dup : nil,
+                holes: src.holes.map(&:dup)
+              )
+            end
+            registry.set_panel_drillings(panel.id, copied_drillings, model) unless copied_drillings.empty?
             # Child transformations are relative to the container, so the layout is kept.
             panel.sync_geometry(false, transformation: child_group.transformation)
             registry.add(panel)

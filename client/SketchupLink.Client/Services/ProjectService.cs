@@ -204,6 +204,199 @@ public sealed class ProjectService(
         }, cancellationToken);
     }
 
+    public Task<ProjectResponse> MovePanelAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        MovePanelRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!double.IsFinite(request.XMm) || !double.IsFinite(request.YMm) || !double.IsFinite(request.ZMm))
+        {
+            throw new ArgumentException("x_mm, y_mm and z_mm must be finite numbers.", nameof(request));
+        }
+
+        return WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var container = project.FindContainer(containerId)
+                ?? throw new PanelContainerNotFoundException(projectId, containerId);
+            if (!container.Panels.Any(item => item.Id == panelId))
+            {
+                throw new PanelNotFoundException(projectId, containerId, panelId);
+            }
+
+            var moved = await sketchupBridgeClient.UpdatePanelPositionAsync(
+                panelId, request.XMm, request.YMm, request.ZMm, cancellationToken);
+            await repository.UpdatePanelPlacementAsync(
+                projectId,
+                containerId,
+                panelId,
+                moved.XMm,
+                moved.YMm,
+                moved.ZMm,
+                moved.Transformation?.ToArray(),
+                cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        }, cancellationToken);
+    }
+
+    public IReadOnlyList<DrillingResponse> GetDrillings(string projectId, string? panelId = null)
+    {
+        var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        if (string.IsNullOrWhiteSpace(panelId))
+        {
+            return project.Drillings;
+        }
+        return project.Drillings
+            .Where(d => string.Equals(d.PanelId, panelId, StringComparison.Ordinal))
+            .ToArray();
+    }
+
+    public Task<CreateDrillingResult> CreateDrillingAsync(
+        string projectId,
+        CreateDrillingRequest request,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var found = project.FindPanel(request.PanelId)
+                ?? throw new PanelNotFoundException(projectId, "", request.PanelId);
+
+            var generated = DrillingPatternGenerator.Generate(found.Panel, request);
+            var created = await repository.AddDrillingsAsync(
+                projectId,
+                found.Panel.Id,
+                generated,
+                request.ApplyImmediately == true,
+                cancellationToken);
+
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, found.Panel.Id, cancellationToken);
+            return new CreateDrillingResult(updatedProject, created);
+        }, cancellationToken);
+
+    public Task<ProjectResponse> UpdateDrillingAsync(
+        string projectId,
+        string drillingId,
+        UpdateDrillingRequest request,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var existing = project.Drillings.FirstOrDefault(d => d.Id == drillingId)
+                ?? throw new DrillingNotFoundException(projectId, drillingId);
+            var found = project.FindPanel(existing.PanelId)
+                ?? throw new PanelNotFoundException(projectId, "", existing.PanelId);
+
+            var name = string.IsNullOrWhiteSpace(request.Name) ? existing.Name : request.Name.Trim();
+            var preset = string.IsNullOrWhiteSpace(request.Preset) ? existing.Preset : request.Preset.Trim().ToLowerInvariant();
+            DrillingPatternGenerator.Validate(
+                found.Panel.WidthMm,
+                found.Panel.HeightMm,
+                found.Panel.ThicknessMm,
+                request.FaceNumber,
+                request.Line,
+                request.Holes);
+
+            await repository.UpdateDrillingAsync(
+                projectId, drillingId, name, request.FaceNumber, preset, request.Line, request.Holes, cancellationToken);
+
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, existing.PanelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> ApplyDrillingAsync(
+        string projectId,
+        string drillingId,
+        bool applied,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (!project.Drillings.Any(d => d.Id == drillingId))
+            {
+                throw new DrillingNotFoundException(projectId, drillingId);
+            }
+
+            var panelId = await repository.SetDrillingAppliedAsync(projectId, drillingId, applied, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> ApplyPanelDrillingsAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (project.FindPanel(panelId) is null)
+            {
+                throw new PanelNotFoundException(projectId, "", panelId);
+            }
+
+            await repository.SetPanelDrillingsAppliedAsync(projectId, panelId, applied, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> DeleteDrillingAsync(
+        string projectId,
+        string drillingId,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (!project.Drillings.Any(d => d.Id == drillingId))
+            {
+                throw new DrillingNotFoundException(projectId, drillingId);
+            }
+
+            var panelId = await repository.DeleteDrillingAsync(projectId, drillingId, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    private async Task TrySyncPanelDrillingsToSketchupAsync(
+        ProjectResponse project,
+        string panelId,
+        CancellationToken cancellationToken)
+    {
+        var drillings = project.Drillings
+            .Where(d => string.Equals(d.PanelId, panelId, StringComparison.Ordinal))
+            .OrderBy(d => d.Position)
+            .ThenBy(d => d.Id, StringComparer.Ordinal)
+            .Select(d => new Drilling(
+                d.Id, d.PanelId, d.Name, d.FaceNumber, d.Preset, d.Applied, d.Position, d.Line, d.Holes))
+            .ToArray();
+
+        try
+        {
+            await sketchupBridgeClient.SyncPanelDrillingsAsync(panelId, drillings, cancellationToken);
+        }
+        catch (SketchupBridgeUnavailableException)
+        {
+            // SketchUp is not connected; drillings will be rendered when the project is loaded.
+        }
+        catch (InvalidOperationException error)
+            when (error.Message.Contains("is not in the SketchUp model", StringComparison.OrdinalIgnoreCase))
+        {
+            // Panel is not currently loaded in the active SketchUp model.
+        }
+    }
+
     public async Task<SavePanelContainerResult> CopyPanelContainerAsync(
         string projectId,
         string containerId,
@@ -216,13 +409,55 @@ public sealed class ProjectService(
         var name = ValidateName(request.Name);
 
         // The copy is created in the same parent as the original.
+        var sourceContainer = project.FindContainer(containerId);
         var copy = await sketchupBridgeClient.CopyProjectPanelContainerAsync(
             projectId, containerId, name, cancellationToken);
-        return await SaveContainerAsync(
+        var savedResult = await SaveContainerAsync(
             projectId,
             copy with { ContainerId = parentId.Length == 0 ? null : parentId },
             "Копия контейнера",
             cancellationToken);
+
+        if (sourceContainer is not null)
+        {
+            var panelIdMap = BuildCopiedPanelIdMap(sourceContainer, savedResult.PanelContainer);
+            if (panelIdMap.Count > 0)
+            {
+                await WithWriteLockAsync(async () =>
+                {
+                    await repository.CopyPanelDrillingsAsync(projectId, panelIdMap, cancellationToken);
+                    await RefreshAsync([projectId], cancellationToken);
+                    return true;
+                }, cancellationToken);
+                var updatedProject = store.Find(projectId) ?? savedResult.Project;
+                var updatedCopy = updatedProject.FindContainer(savedResult.PanelContainer.Id) ?? savedResult.PanelContainer;
+                return new SavePanelContainerResult(updatedProject, updatedCopy, savedResult.Created);
+            }
+        }
+
+        return savedResult;
+    }
+
+    private static Dictionary<string, string> BuildCopiedPanelIdMap(
+        PanelContainerResponse source,
+        PanelContainerResponse copy)
+    {
+        var map = new Dictionary<string, string>(StringComparer.Ordinal);
+        void Walk(PanelContainerResponse src, PanelContainerResponse dst)
+        {
+            var panelCount = Math.Min(src.Panels.Count, dst.Panels.Count);
+            for (var i = 0; i < panelCount; i++)
+            {
+                map[src.Panels[i].Id] = dst.Panels[i].Id;
+            }
+            var childCount = Math.Min(src.Containers.Count, dst.Containers.Count);
+            for (var i = 0; i < childCount; i++)
+            {
+                Walk(src.Containers[i], dst.Containers[i]);
+            }
+        }
+        Walk(source, copy);
+        return map;
     }
 
     public Task SelectInSketchupAsync(string id, CancellationToken cancellationToken)

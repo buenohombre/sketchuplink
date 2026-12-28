@@ -19,13 +19,14 @@ public sealed record ProjectPropertiesResponse(
 /// <summary>Projects returned by the list endpoint.</summary>
 public sealed record ProjectListResponse(IReadOnlyList<ProjectSummaryResponse> Items);
 
-/// <summary>A project with its tree of PanelContainers (top-level containers first).</summary>
+/// <summary>A project with its tree of PanelContainers and separately stored Drillings.</summary>
 public sealed record ProjectResponse(
     string Id,
     string Name,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
-    IReadOnlyList<PanelContainerResponse> PanelContainers)
+    IReadOnlyList<PanelContainerResponse> PanelContainers,
+    IReadOnlyList<DrillingResponse> Drillings)
 {
     /// <summary>All containers of the project, depth first.</summary>
     public IEnumerable<PanelContainerResponse> AllContainers() =>
@@ -33,7 +34,35 @@ public sealed record ProjectResponse(
 
     public PanelContainerResponse? FindContainer(string id) =>
         AllContainers().FirstOrDefault(container => container.Id == id);
+
+    public (PanelContainerResponse Container, PanelResponse Panel)? FindPanel(string panelId)
+    {
+        foreach (var container in AllContainers())
+        {
+            var panel = container.Panels.FirstOrDefault(item => item.Id == panelId);
+            if (panel is not null)
+            {
+                return (container, panel);
+            }
+        }
+        return null;
+    }
 }
+
+/// <summary>
+/// A drilling layout ("присадка") stored separately from <see cref="PanelResponse"/>,
+/// referencing its target panel by <see cref="PanelId"/> and a numbered face (1..6).
+/// </summary>
+public sealed record DrillingResponse(
+    string Id,
+    string PanelId,
+    string Name,
+    int FaceNumber,
+    string Preset,
+    bool Applied,
+    int Position,
+    DrillingLine Line,
+    IReadOnlyList<DrillingHole> Holes);
 
 /// <summary>
 /// A saved PanelContainer with its panels and nested containers. <c>Transformation</c> is the
@@ -110,3 +139,47 @@ public sealed record UpdatePanelEdgesRequest(
 
 /// <summary>Rotates a panel around one of the parent container's axes (<c>x</c>, <c>y</c> or <c>z</c>).</summary>
 public sealed record RotatePanelRequest(string Axis, double AngleDeg = 90);
+
+/// <summary>Moves a panel to exact coordinates relative to its parent PanelContainer, in millimetres.</summary>
+public sealed record MovePanelRequest(double XMm, double YMm, double ZMm);
+
+/// <summary>
+/// Creates a drilling layout ("присадка") referencing a panel and one of its numbered faces (1..6),
+/// either from a Master 32 / Hettich Rastex 15 / dowel preset or with explicit functional holes.
+/// </summary>
+public sealed record CreateDrillingRequest(
+    string PanelId,
+    int FaceNumber,
+    string? Preset = "custom",
+    string? Name = null,
+    int? ReferenceEdge = null,
+    double? EdgeOffsetMm = null,
+    double? ThicknessOffsetMm = null,
+    double? StartOffsetMm = null,
+    double? EndOffsetMm = null,
+    double? StepMm = null,
+    string? LayoutMode = null,
+    int? Count = null,
+    bool? RastexFirst = null,
+    double? DiameterMm = null,
+    double? DepthMm = null,
+    double? DowelDiameterMm = null,
+    double? DowelDepthMm = null,
+    bool? CreatePairedEdgeDrilling = null,
+    double? PairedEdgeDiameterMm = null,
+    bool? ApplyImmediately = null,
+    DrillingLine? Line = null,
+    IReadOnlyList<DrillingHole>? Holes = null);
+
+public sealed record CreateDrillingResult(
+    ProjectResponse Project,
+    IReadOnlyList<DrillingResponse> Created);
+
+public sealed record UpdateDrillingRequest(
+    string Name,
+    int FaceNumber,
+    string Preset,
+    DrillingLine Line,
+    IReadOnlyList<DrillingHole> Holes);
+
+public sealed record ApplyDrillingRequest(bool Applied = true);

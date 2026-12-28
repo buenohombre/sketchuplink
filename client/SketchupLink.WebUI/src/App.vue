@@ -300,6 +300,7 @@ function renameProject() {
 const CONTAINERS_COLLAPSED_KEY = 'sketchupLink.containersCollapsed'
 const containersCollapsed = ref(localStorage.getItem(CONTAINERS_COLLAPSED_KEY) === '1')
 const expanded = reactive({})
+const panelExpanded = reactive({})
 const hiddenObjects = reactive({})
 const selectedObjectId = ref('')
 const selecting = ref('')
@@ -331,6 +332,9 @@ function closeAddContainerForm() {
 }
 
 const toggle = (id) => { expanded[id] = !expanded[id] }
+const togglePanel = (id) => { panelExpanded[id] = !panelExpanded[id] }
+const drillingsForPanel = (panelId) =>
+  (selectedProject.value?.drillings ?? []).filter((item) => item.panel_id === panelId)
 function openChildForm(id) {
   closeAddContainerForm()
   closeRenameForm()
@@ -478,15 +482,73 @@ function rotatePanel(container, panel, axis, angleDeg = 90) {
   })
 }
 
+async function createDrilling(panel, payload) {
+  let succeeded = false
+  await runPanelAction(panel.id, async () => {
+    const result = await postJson(`${projectUrl()}/drillings`, payload)
+    applyProjectUpdate(result.project, panel.id)
+    panelExpanded[panel.id] = true
+    succeeded = true
+  })
+  return succeeded
+}
+
+async function updateDrilling(drilling, payload) {
+  let succeeded = false
+  await runPanelAction(drilling.panel_id, async () => {
+    const project = await request(
+      `${projectUrl()}/drillings/${encodeURIComponent(drilling.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    )
+    applyProjectUpdate(project, drilling.id)
+    succeeded = true
+  })
+  return succeeded
+}
+
+function applyDrilling(drilling, applied) {
+  return runPanelAction(drilling.panel_id, async () => {
+    const project = await postJson(
+      `${projectUrl()}/drillings/${encodeURIComponent(drilling.id)}/apply`,
+      { applied },
+    )
+    applyProjectUpdate(project, drilling.id)
+  })
+}
+
+function applyPanelDrillings(panel, applied) {
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${projectUrl()}/panels/${encodeURIComponent(panel.id)}/drillings/apply`,
+      { applied },
+    )
+    applyProjectUpdate(project, panel.id)
+  })
+}
+
+function deleteDrilling(drilling) {
+  return runPanelAction(drilling.panel_id, async () => {
+    const project = await request(
+      `${projectUrl()}/drillings/${encodeURIComponent(drilling.id)}`,
+      { method: 'DELETE' },
+    )
+    applyProjectUpdate(project, drilling.panel_id)
+  })
+}
+
 function clearHiddenObjects() {
   for (const key of Object.keys(hiddenObjects)) {
     delete hiddenObjects[key]
   }
 }
 
-// Hides or shows a PanelContainer group in SketchUp. Does not block other actions.
-async function toggleVisibilityInSketchup(container) {
-  const id = container.id
+// Hides or shows a PanelContainer or panel group in SketchUp. Does not block other actions.
+async function toggleVisibilityInSketchup(target) {
+  const id = target.id
   togglingVisibility.value = id
   error.value = ''
   try {
@@ -554,7 +616,9 @@ function deleteContainer(container) {
     )
     for (const item of subtree) {
       delete expanded[item.id]
-      delete hiddenObjects[item.id]
+    }
+    for (const id of removedIds) {
+      delete hiddenObjects[id]
     }
     if (removedIds.has(selectedObjectId.value)) selectedObjectId.value = ''
     if (removedIds.has(childFormFor.value)) closeChildForm()
@@ -581,6 +645,7 @@ provide('containerTree', reactive({
   selectedObjectId,
   selecting,
   expanded,
+  panelExpanded,
   hiddenObjects,
   togglingVisibility,
   childFormFor,
@@ -592,6 +657,8 @@ provide('containerTree', reactive({
   edgeThicknessMm,
   isValidEdgeThickness,
   toggle,
+  togglePanel,
+  drillingsForPanel,
   openChildForm,
   closeChildForm,
   openRenameForm,
@@ -607,9 +674,15 @@ provide('containerTree', reactive({
   addAllPanelEdges,
   clearPanelEdges,
   rotatePanel,
+  createDrilling,
+  updateDrilling,
+  applyDrilling,
+  applyPanelDrillings,
+  deleteDrilling,
   colorOf,
   formatPanels,
   formatContainers,
+  formatNumber,
   formatSize,
   formatCutSize,
   formatEdge,
@@ -675,10 +748,20 @@ async function applySketchupSelection(selection) {
     await loadSelectedProject().catch(() => null)
   }
 
-  let ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, objectId)
+  const drillingMatch = selectedProject.value?.drillings?.find((item) => item.id === objectId)
+  const lookupId = drillingMatch ? drillingMatch.panel_id : objectId
+
+  let ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, lookupId)
   if (!ancestors && selectedId.value) {
     await loadSelectedProject().catch(() => null)
-    ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, objectId)
+    const reloadedDrilling = selectedProject.value?.drillings?.find((item) => item.id === objectId)
+    const targetPanelId = reloadedDrilling ? reloadedDrilling.panel_id : objectId
+    ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, targetPanelId)
+    if (reloadedDrilling) {
+      panelExpanded[reloadedDrilling.panel_id] = true
+    }
+  } else if (drillingMatch) {
+    panelExpanded[drillingMatch.panel_id] = true
   }
 
   if (ancestors) {

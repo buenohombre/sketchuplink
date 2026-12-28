@@ -16,6 +16,7 @@ public sealed class SketchupLinkDbContext(DbContextOptions<SketchupLinkDbContext
     public DbSet<ProjectEntity> Projects => Set<ProjectEntity>();
     public DbSet<PanelContainerEntity> PanelContainers => Set<PanelContainerEntity>();
     public DbSet<PanelEntity> Panels => Set<PanelEntity>();
+    public DbSet<DrillingEntity> Drillings => Set<DrillingEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -59,6 +60,23 @@ public sealed class SketchupLinkDbContext(DbContextOptions<SketchupLinkDbContext
             panel.Property(item => item.Id).HasMaxLength(IdMaxLength);
             panel.Property(item => item.ContainerId).HasMaxLength(IdMaxLength);
             panel.HasIndex(item => new { item.ContainerId, item.Position });
+        });
+
+        modelBuilder.Entity<DrillingEntity>(drilling =>
+        {
+            drilling.ToTable("drillings");
+            drilling.HasKey(item => item.Id);
+            drilling.Property(item => item.Id).HasMaxLength(IdMaxLength);
+            drilling.Property(item => item.PanelId).HasMaxLength(IdMaxLength);
+            drilling.Property(item => item.Name).HasMaxLength(NameMaxLength);
+            drilling.Property(item => item.Preset).HasMaxLength(64);
+            drilling.Property(item => item.HolesJson).HasColumnType("jsonb");
+            drilling.HasIndex(item => new { item.PanelId, item.Position });
+            // Stored separately from PanelEntity; deleting a panel cascades to its drillings.
+            drilling.HasOne(item => item.Panel)
+                .WithMany()
+                .HasForeignKey(item => item.PanelId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

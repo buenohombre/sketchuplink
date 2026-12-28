@@ -72,6 +72,50 @@ public interface IProjectService
         RotatePanelRequest request,
         CancellationToken cancellationToken);
 
+    /// <summary>Moves a panel in SketchUp to exact coordinates relative to its container and saves its new placement.</summary>
+    Task<ProjectResponse> MovePanelAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        MovePanelRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Lists all Drillings of a project, optionally filtered by panelId.</summary>
+    IReadOnlyList<DrillingResponse> GetDrillings(string projectId, string? panelId = null);
+
+    /// <summary>Creates one or more Drilling records for a panel and syncs marking lines (and holes if ApplyImmediately) to SketchUp.</summary>
+    Task<CreateDrillingResult> CreateDrillingAsync(
+        string projectId,
+        CreateDrillingRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Updates a Drilling record and syncs the panel in SketchUp.</summary>
+    Task<ProjectResponse> UpdateDrillingAsync(
+        string projectId,
+        string drillingId,
+        UpdateDrillingRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Applies (cuts 3D holes) or unapplies (reverts to marking lines) a single Drilling on its panel.</summary>
+    Task<ProjectResponse> ApplyDrillingAsync(
+        string projectId,
+        string drillingId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Applies or unapplies all Drillings belonging to a panel.</summary>
+    Task<ProjectResponse> ApplyPanelDrillingsAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a Drilling record and updates the panel in SketchUp.</summary>
+    Task<ProjectResponse> DeleteDrillingAsync(
+        string projectId,
+        string drillingId,
+        CancellationToken cancellationToken);
+
     /// <summary>Deep-copies a PanelContainer of the project in SketchUp (template) and saves the copy.</summary>
     Task<SavePanelContainerResult> CopyPanelContainerAsync(
         string projectId,

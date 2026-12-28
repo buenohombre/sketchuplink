@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
@@ -86,6 +86,40 @@ namespace SketchupLink.Client.Data
                         onDelete: ReferentialAction.Cascade);
                 });
 
+            migrationBuilder.CreateTable(
+                name: "drillings",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    panel_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    position = table.Column<int>(type: "integer", nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    face_number = table.Column<int>(type: "integer", nullable: false),
+                    preset = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                    applied = table.Column<bool>(type: "boolean", nullable: false),
+                    line_start_u_mm = table.Column<double>(type: "double precision", nullable: false),
+                    line_start_v_mm = table.Column<double>(type: "double precision", nullable: false),
+                    line_end_u_mm = table.Column<double>(type: "double precision", nullable: false),
+                    line_end_v_mm = table.Column<double>(type: "double precision", nullable: false),
+                    holes_json = table.Column<string>(type: "jsonb", nullable: false),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_drillings", x => x.id);
+                    table.ForeignKey(
+                        name: "fk_drillings_panels_panel_id",
+                        column: x => x.panel_id,
+                        principalTable: "panels",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateIndex(
+                name: "ix_drillings_panel_id_position",
+                table: "drillings",
+                columns: new[] { "panel_id", "position" });
+
             migrationBuilder.CreateIndex(
                 name: "ix_panel_containers_parent_container_id",
                 table: "panel_containers",
@@ -105,6 +139,9 @@ namespace SketchupLink.Client.Data
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropTable(
+                name: "drillings");
+
             migrationBuilder.DropTable(
                 name: "panels");
 

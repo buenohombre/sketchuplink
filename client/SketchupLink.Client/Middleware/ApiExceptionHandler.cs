@@ -30,6 +30,10 @@ public sealed class ApiExceptionHandler(
                 (StatusCodes.Status404NotFound,
                     "Panel not found",
                     panelNotFound.Message),
+            DrillingNotFoundException drillingNotFound =>
+                (StatusCodes.Status404NotFound,
+                    "Drilling not found",
+                    drillingNotFound.Message),
             // Errors returned by the Ruby bridge, e.g. "Select a PanelContainer or an object inside one."
             InvalidOperationException or InvalidDataException =>
                 (StatusCodes.Status400BadRequest,

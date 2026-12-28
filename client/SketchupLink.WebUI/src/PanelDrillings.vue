@@ -1,0 +1,733 @@
+<script setup>
+import { computed, inject, reactive, ref, watch } from 'vue'
+
+const props = defineProps({
+  panel: { type: Object, required: true },
+})
+
+const tree = inject('containerTree')
+
+const FACES = [
+  { number: 1, code: 'Ш1', label: '1: Ш1 (-Y)', kind: 'edge' },
+  { number: 2, code: 'Ш2', label: '2: Ш2 (+Y)', kind: 'edge' },
+  { number: 3, code: 'В1', label: '3: В1 (-X)', kind: 'edge' },
+  { number: 4, code: 'В2', label: '4: В2 (+X)', kind: 'edge' },
+  { number: 5, code: 'Верх', label: '5: Верх (+Z)', kind: 'face' },
+  { number: 6, code: 'Низ', label: '6: Низ (-Z)', kind: 'face' },
+]
+
+const PRESETS = [
+  { id: 'rastex15_cam', label: 'Hettich Rastex 15 — чашка Ø15×13 (пласть)', faceKind: 'face', dia: 15, depth: 13 },
+  { id: 'rastex15_edge', label: 'Hettich Rastex 15 — ввод штока Ø8×34 (торец)', faceKind: 'edge', dia: 8, depth: 34 },
+  { id: 'rastex15_bolt', label: 'Hettich Rastex 15 — шток Ø5×11,5 (пласть)', faceKind: 'face', dia: 5, depth: 11.5 },
+  { id: 'master32_rastex_dowel_edge', label: 'Мастер 32: Rastex 15 + Шкант (торец)', faceKind: 'edge', dia: 8, depth: 34 },
+  { id: 'master32_rastex_dowel_face', label: 'Мастер 32: Шток Rastex 15 + Шкант (пласть)', faceKind: 'face', dia: 5, depth: 11.5 },
+  { id: 'dowel_edge', label: 'Шкант Ø8×22 (торец)', faceKind: 'edge', dia: 8, depth: 22 },
+  { id: 'dowel_face', label: 'Шкант Ø8×12 (пласть)', faceKind: 'face', dia: 8, depth: 12 },
+  { id: 'master32_row', label: 'Мастер 32: ряд с шагом 32 мм', faceKind: 'any', dia: 5, depth: 12 },
+  { id: 'custom', label: 'Произвольная (ручные координаты)', faceKind: 'any', dia: 8, depth: 12 },
+]
+
+const LAYOUT_MODES = [
+  { id: 'symmetric_ends', label: 'От обоих краёв (Т-линейка)' },
+  { id: 'symmetric_with_middle', label: 'Края + центр (кратно 32)' },
+  { id: 'row_step32', label: 'Ряд с шагом 32 мм' },
+  { id: 'from_start', label: 'От начала линии (кол-во)' },
+]
+
+const drillings = computed(() => tree.drillingsForPanel(props.panel.id))
+const appliedCount = computed(() => drillings.value.filter((d) => d.applied).length)
+const anyUnapplied = computed(() => drillings.value.some((d) => !d.applied))
+const anyApplied = computed(() => appliedCount.value > 0)
+const isBusy = computed(() => !!tree.busy || !!tree.panelBusy[props.panel.id])
+
+const showAddForm = ref(false)
+const openHoles = reactive({})
+const addingHoleFor = ref('')
+const newHoleDraft = reactive({ u_mm: 37, v_mm: 9, diameter_mm: 8, depth_mm: 12, kind: 'custom' })
+
+const form = reactive({
+  preset: 'master32_rastex_dowel_edge',
+  face_number: 3,
+  name: '',
+  reference_edge: 3,
+  edge_offset_mm: 34,
+  thickness_offset_mm: Number((props.panel.thickness_mm / 2).toFixed(2)),
+  start_offset_mm: 37,
+  end_offset_mm: 37,
+  step_mm: 32,
+  layout_mode: 'symmetric_ends',
+  count: 3,
+  rastex_first: true,
+  diameter_mm: 8,
+  depth_mm: 34,
+  dowel_diameter_mm: 8,
+  dowel_depth_mm: 22,
+  create_paired_edge_drilling: true,
+  apply_immediately: false,
+  custom_line: { start_u_mm: 0, start_v_mm: 34, end_u_mm: 300, end_v_mm: 34 },
+  custom_holes: [{ u_mm: 37, v_mm: 34, diameter_mm: 15, depth_mm: 13, kind: 'custom' }],
+})
+
+const currentPreset = computed(() => PRESETS.find((p) => p.id === form.preset) ?? PRESETS[0])
+const isEdgeFace = computed(() => form.face_number >= 1 && form.face_number <= 4)
+const isFlatFace = computed(() => form.face_number === 5 || form.face_number === 6)
+const isPairPreset = computed(() =>
+  form.preset === 'master32_rastex_dowel_edge' || form.preset === 'master32_rastex_dowel_face',
+)
+
+function faceDims(faceNumber) {
+  const w = Number(props.panel.width_mm)
+  const h = Number(props.panel.height_mm)
+  const t = Number(props.panel.thickness_mm)
+  if (faceNumber === 1 || faceNumber === 2) return { uMax: w, vMax: t, maxDepth: h }
+  if (faceNumber === 3 || faceNumber === 4) return { uMax: h, vMax: t, maxDepth: w }
+  return { uMax: w, vMax: h, maxDepth: t }
+}
+
+function faceLabel(faceNumber) {
+  const found = FACES.find((f) => f.number === faceNumber)
+  return found ? `Грань ${found.number} · ${found.code}` : `Грань ${faceNumber}`
+}
+
+function isFaceAllowed(face) {
+  const kind = currentPreset.value.faceKind
+  return kind === 'any' || kind === face.kind
+}
+
+watch(
+  () => form.preset,
+  (presetId) => {
+    const p = PRESETS.find((item) => item.id === presetId)
+    if (!p) return
+    if (p.faceKind === 'edge' && !isEdgeFace.value) form.face_number = 3
+    if (p.faceKind === 'face' && !isFlatFace.value) form.face_number = 6
+
+    form.diameter_mm = p.dia
+    form.depth_mm = p.depth
+    form.thickness_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
+    if (presetId === 'rastex15_cam') {
+      form.edge_offset_mm = 34
+      form.layout_mode = 'symmetric_ends'
+    } else if (presetId === 'master32_row') {
+      form.edge_offset_mm = 37
+      form.layout_mode = 'row_step32'
+    } else if (presetId === 'rastex15_bolt' || presetId === 'dowel_face' || presetId === 'master32_rastex_dowel_face') {
+      form.edge_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
+      form.dowel_depth_mm = 12
+      form.layout_mode = 'symmetric_ends'
+    } else if (presetId === 'master32_rastex_dowel_edge') {
+      form.dowel_depth_mm = 22
+      form.layout_mode = 'symmetric_ends'
+    } else if (presetId === 'custom') {
+      const dims = faceDims(form.face_number)
+      const midV = Number((dims.vMax / 2).toFixed(1))
+      form.custom_line = { start_u_mm: 0, start_v_mm: midV, end_u_mm: dims.uMax, end_v_mm: midV }
+      form.custom_holes = [
+        { u_mm: Math.min(37, Number((dims.uMax / 2).toFixed(1))), v_mm: midV, diameter_mm: 8, depth_mm: Math.min(12, dims.maxDepth), kind: 'custom' },
+      ]
+    }
+  },
+)
+
+// Client-side preview of the marking line & holes for immediate visual feedback.
+const previewGeometry = computed(() => {
+  const dims = faceDims(form.face_number)
+  if (form.preset === 'custom') {
+    return {
+      ...dims,
+      line: { ...form.custom_line },
+      holes: form.custom_holes.map((h) => ({ ...h })),
+    }
+  }
+
+  let span = dims.uMax
+  let line = { start_u_mm: 0, start_v_mm: dims.vMax / 2, end_u_mm: dims.uMax, end_v_mm: dims.vMax / 2 }
+  let pointAt = (s) => ({ u: s, v: form.thickness_offset_mm })
+
+  if (isEdgeFace.value) {
+    const vc = Number(form.thickness_offset_mm) || dims.vMax / 2
+    span = dims.uMax
+    line = { start_u_mm: 0, start_v_mm: vc, end_u_mm: dims.uMax, end_v_mm: vc }
+    pointAt = (s) => ({ u: s, v: vc })
+  } else {
+    const off = Number(form.edge_offset_mm) || 34
+    if (form.reference_edge === 1) {
+      span = dims.uMax
+      line = { start_u_mm: 0, start_v_mm: off, end_u_mm: dims.uMax, end_v_mm: off }
+      pointAt = (s) => ({ u: s, v: off })
+    } else if (form.reference_edge === 2) {
+      span = dims.uMax
+      const y = dims.vMax - off
+      line = { start_u_mm: 0, start_v_mm: y, end_u_mm: dims.uMax, end_v_mm: y }
+      pointAt = (s) => ({ u: s, v: y })
+    } else if (form.reference_edge === 3) {
+      span = dims.vMax
+      line = { start_u_mm: off, start_v_mm: 0, end_u_mm: off, end_v_mm: dims.vMax }
+      pointAt = (s) => ({ u: off, v: s })
+    } else {
+      span = dims.vMax
+      const x = dims.uMax - off
+      line = { start_u_mm: x, start_v_mm: 0, end_u_mm: x, end_v_mm: dims.vMax }
+      pointAt = (s) => ({ u: x, v: s })
+    }
+  }
+
+  const startOff = Math.max(0, Number(form.start_offset_mm) || 0)
+  const endOff = Math.max(0, Number(form.end_offset_mm) || 0)
+  const step = Math.max(1, Number(form.step_mm) || 32)
+  const holes = []
+
+  if (isPairPreset.value) {
+    const s1 = startOff
+    const s2 = startOff + step
+    const e1 = span - endOff
+    const e2 = e1 - step
+    const addPair = (outer, inner) => {
+      const rDia = Number(form.diameter_mm) || 8
+      const dDia = Number(form.dowel_diameter_mm) || 8
+      const pOuter = pointAt(outer)
+      const pInner = pointAt(inner)
+      if (form.rastex_first) {
+        holes.push({ u_mm: pOuter.u, v_mm: pOuter.v, diameter_mm: rDia, kind: 'rastex' })
+        holes.push({ u_mm: pInner.u, v_mm: pInner.v, diameter_mm: dDia, kind: 'dowel' })
+      } else {
+        holes.push({ u_mm: pOuter.u, v_mm: pOuter.v, diameter_mm: dDia, kind: 'dowel' })
+        holes.push({ u_mm: pInner.u, v_mm: pInner.v, diameter_mm: rDia, kind: 'rastex' })
+      }
+    }
+    if (s2 + 16 <= e2) {
+      addPair(s1, s2)
+      addPair(e1, e2)
+    } else if (s1 + step <= e1) {
+      addPair(s1, s2)
+    } else {
+      const mid = pointAt(span / 2)
+      holes.push({ u_mm: mid.u, v_mm: mid.v, diameter_mm: Number(form.diameter_mm) || 8, kind: 'rastex' })
+    }
+  } else {
+    const positions = []
+    const usableEnd = span - endOff
+    if (form.layout_mode === 'row_step32') {
+      for (let s = startOff; s <= usableEnd + 0.01 && positions.length < 100; s += step) {
+        positions.push(s)
+      }
+    } else if (form.layout_mode === 'from_start') {
+      const n = Math.max(1, Math.min(50, Number(form.count) || 2))
+      for (let i = 0; i < n; i++) positions.push(startOff + i * step)
+    } else if (form.layout_mode === 'symmetric_with_middle') {
+      if (usableEnd > startOff + 1) {
+        positions.push(startOff)
+        const mid = (startOff + usableEnd) / 2
+        const snapped = startOff + Math.round((mid - startOff) / step) * step
+        if (snapped > startOff + step * 0.5 && snapped < usableEnd - step * 0.5) positions.push(snapped)
+        positions.push(usableEnd)
+      } else {
+        positions.push(span / 2)
+      }
+    } else {
+      if (usableEnd > startOff + 1) {
+        positions.push(startOff, usableEnd)
+      } else {
+        positions.push(span / 2)
+      }
+    }
+    const dia = Number(form.diameter_mm) || 8
+    const kind = form.preset.startsWith('rastex') ? 'rastex' : form.preset.startsWith('dowel') ? 'dowel' : 'system32'
+    for (const s of positions) {
+      const pt = pointAt(s)
+      holes.push({ u_mm: pt.u, v_mm: pt.v, diameter_mm: dia, kind })
+    }
+  }
+
+  return { ...dims, line, holes }
+})
+
+const svgBox = computed(() => {
+  const g = previewGeometry.value
+  const pad = Math.max(g.uMax, g.vMax) * 0.06
+  return {
+    viewBox: `${-pad} ${-pad} ${g.uMax + pad * 2} ${g.vMax + pad * 2}`,
+    strokeW: Math.max(g.uMax, g.vMax) * 0.008,
+  }
+})
+
+function addCustomHoleRow() {
+  const last = form.custom_holes[form.custom_holes.length - 1]
+  form.custom_holes.push(
+    last
+      ? { ...last, u_mm: Number((Number(last.u_mm) + 32).toFixed(1)) }
+      : { u_mm: 37, v_mm: 34, diameter_mm: 8, depth_mm: 12, kind: 'custom' },
+  )
+}
+
+function removeCustomHoleRow(index) {
+  if (form.custom_holes.length > 1) form.custom_holes.splice(index, 1)
+}
+
+async function submitAddForm() {
+  const payload = {
+    panel_id: props.panel.id,
+    face_number: Number(form.face_number),
+    preset: form.preset,
+    name: form.name.trim() || null,
+    apply_immediately: Boolean(form.apply_immediately),
+  }
+
+  if (form.preset === 'custom') {
+    payload.line = {
+      start_u_mm: Number(form.custom_line.start_u_mm),
+      start_v_mm: Number(form.custom_line.start_v_mm),
+      end_u_mm: Number(form.custom_line.end_u_mm),
+      end_v_mm: Number(form.custom_line.end_v_mm),
+    }
+    payload.holes = form.custom_holes.map((h) => ({
+      u_mm: Number(h.u_mm),
+      v_mm: Number(h.v_mm),
+      diameter_mm: Number(h.diameter_mm),
+      depth_mm: Number(h.depth_mm),
+      kind: h.kind || 'custom',
+    }))
+  } else {
+    payload.start_offset_mm = Number(form.start_offset_mm)
+    payload.end_offset_mm = Number(form.end_offset_mm)
+    payload.step_mm = Number(form.step_mm)
+    payload.layout_mode = form.layout_mode
+    payload.diameter_mm = Number(form.diameter_mm)
+    payload.depth_mm = Number(form.depth_mm)
+    if (form.layout_mode === 'from_start') payload.count = Number(form.count)
+    if (isEdgeFace.value) {
+      payload.thickness_offset_mm = Number(form.thickness_offset_mm)
+    } else {
+      payload.reference_edge = Number(form.reference_edge)
+      payload.edge_offset_mm = Number(form.edge_offset_mm)
+    }
+    if (isPairPreset.value) {
+      payload.rastex_first = Boolean(form.rastex_first)
+      payload.dowel_diameter_mm = Number(form.dowel_diameter_mm)
+      payload.dowel_depth_mm = Number(form.dowel_depth_mm)
+    }
+    if (form.preset === 'rastex15_cam') {
+      payload.create_paired_edge_drilling = Boolean(form.create_paired_edge_drilling)
+    }
+  }
+
+  const ok = await tree.createDrilling(props.panel, payload)
+  if (ok) {
+    form.name = ''
+    showAddForm.value = false
+  }
+}
+
+function toggleHolesList(drillingId) {
+  openHoles[drillingId] = !openHoles[drillingId]
+}
+
+function startAddSingleHole(drilling) {
+  addingHoleFor.value = addingHoleFor.value === drilling.id ? '' : drilling.id
+  const last = drilling.holes[drilling.holes.length - 1]
+  newHoleDraft.u_mm = last ? Number((last.u_mm + 32).toFixed(1)) : 37
+  newHoleDraft.v_mm = last ? last.v_mm : Number((faceDims(drilling.face_number).vMax / 2).toFixed(1))
+  newHoleDraft.diameter_mm = last ? last.diameter_mm : 8
+  newHoleDraft.depth_mm = last ? last.depth_mm : 12
+  newHoleDraft.kind = last ? last.kind : 'custom'
+}
+
+async function submitSingleHole(drilling) {
+  const holes = [
+    ...drilling.holes,
+    {
+      u_mm: Number(newHoleDraft.u_mm),
+      v_mm: Number(newHoleDraft.v_mm),
+      diameter_mm: Number(newHoleDraft.diameter_mm),
+      depth_mm: Number(newHoleDraft.depth_mm),
+      kind: newHoleDraft.kind || 'custom',
+    },
+  ]
+  const ok = await tree.updateDrilling(drilling, {
+    name: drilling.name,
+    face_number: drilling.face_number,
+    preset: drilling.preset,
+    line: drilling.line,
+    holes,
+  })
+  if (ok) addingHoleFor.value = ''
+}
+
+function removeSingleHole(drilling, holeIndex) {
+  if (drilling.holes.length <= 1) {
+    return tree.deleteDrilling(drilling)
+  }
+  const holes = drilling.holes.filter((_, idx) => idx !== holeIndex)
+  return tree.updateDrilling(drilling, {
+    name: drilling.name,
+    face_number: drilling.face_number,
+    preset: drilling.preset,
+    line: drilling.line,
+    holes,
+  })
+}
+
+const holeKindLabel = (kind) => {
+  switch (kind) {
+    case 'rastex_cam': return 'Rastex чашка'
+    case 'rastex_edge': return 'Rastex ввод'
+    case 'rastex_bolt': return 'Rastex шток'
+    case 'dowel': return 'Шкант'
+    case 'system32': return 'Мастер 32'
+    default: return 'Отверстие'
+  }
+}
+</script>
+
+<template>
+  <div class="drilling-subtree" @click.stop>
+    <div class="drilling-subtree-header">
+      <div class="face-legend" title="Нумерованные грани панели">
+        <span class="drilling-label">Грани:</span>
+        <span
+          v-for="face in FACES"
+          :key="face.number"
+          class="face-chip"
+          :class="face.kind === 'face' ? 'face-chip-flat' : 'face-chip-edge'"
+          :title="`${face.label} — ${tree.formatNumber(faceDims(face.number).uMax)}×${tree.formatNumber(faceDims(face.number).vMax)} мм`"
+        >
+          <strong>{{ face.number }}</strong> {{ face.code }}
+        </span>
+      </div>
+      <div class="drilling-header-actions">
+        <button
+          v-if="anyUnapplied"
+          class="button button-primary button-xs"
+          type="button"
+          :disabled="isBusy"
+          title="Прорезать отверстия всех присадок этой панели в SketchUp"
+          @click="tree.applyPanelDrillings(panel, true)"
+        >
+          Применить все
+        </button>
+        <button
+          v-if="anyApplied"
+          class="button button-secondary button-xs"
+          type="button"
+          :disabled="isBusy"
+          title="Убрать прорезанные отверстия и оставить только линии разметки"
+          @click="tree.applyPanelDrillings(panel, false)"
+        >
+          Сбросить все
+        </button>
+        <button
+          class="button button-secondary button-xs"
+          type="button"
+          :disabled="isBusy"
+          @click="showAddForm = !showAddForm"
+        >
+          {{ showAddForm ? 'Скрыть форму' : '+ Присадка' }}
+        </button>
+      </div>
+    </div>
+
+    <form v-if="showAddForm" class="drilling-form" @submit.prevent="submitAddForm">
+      <div class="drilling-form-grid">
+        <label class="drilling-field drilling-field-wide">
+          <span>Шаблон присадки (Мастер 32 / Rastex 15 / Шканты)</span>
+          <select v-model="form.preset" class="text-input drilling-select">
+            <option v-for="p in PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+          </select>
+        </label>
+
+        <div class="drilling-field drilling-field-wide">
+          <span>Целевая грань панели (1–4 торцы, 5–6 пласти)</span>
+          <div class="face-picker" role="radiogroup" aria-label="Номер грани панели">
+            <button
+              v-for="face in FACES"
+              :key="face.number"
+              type="button"
+              class="face-pick-btn"
+              :class="{ active: form.face_number === face.number, flat: face.kind === 'face' }"
+              :disabled="!isFaceAllowed(face)"
+              @click="form.face_number = face.number"
+            >
+              <strong>{{ face.number }}</strong>
+              <span>{{ face.code }}</span>
+            </button>
+          </div>
+        </div>
+
+        <label class="drilling-field drilling-field-wide">
+          <span>Название (необязательно)</span>
+          <input
+            v-model="form.name"
+            class="text-input drilling-input"
+            type="text"
+            maxlength="200"
+            placeholder="Сформируется автоматически"
+          />
+        </label>
+
+        <template v-if="form.preset !== 'custom'">
+          <label v-if="isFlatFace" class="drilling-field">
+            <span>Линия параллельно торцу</span>
+            <select v-model.number="form.reference_edge" class="text-input drilling-select">
+              <option :value="1">1: Ш1 (-Y)</option>
+              <option :value="2">2: Ш2 (+Y)</option>
+              <option :value="3">3: В1 (-X)</option>
+              <option :value="4">4: В2 (+X)</option>
+            </select>
+          </label>
+          <label v-if="isFlatFace" class="drilling-field">
+            <span>Отступ линии от торца, мм</span>
+            <input v-model.number="form.edge_offset_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+          </label>
+          <label v-if="isEdgeFace" class="drilling-field">
+            <span>Смещение по толщине (V), мм</span>
+            <input v-model.number="form.thickness_offset_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+          </label>
+
+          <label class="drilling-field">
+            <span>Т-линейка от начала, мм</span>
+            <input v-model.number="form.start_offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
+          </label>
+          <label class="drilling-field">
+            <span>Т-линейка от конца, мм</span>
+            <input v-model.number="form.end_offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
+          </label>
+          <label class="drilling-field">
+            <span>Шаг Мастер 32, мм</span>
+            <input v-model.number="form.step_mm" class="text-input drilling-input" type="number" step="1" min="1" />
+          </label>
+
+          <label v-if="!isPairPreset" class="drilling-field">
+            <span>Раскладка по линии</span>
+            <select v-model="form.layout_mode" class="text-input drilling-select">
+              <option v-for="m in LAYOUT_MODES" :key="m.id" :value="m.id">{{ m.label }}</option>
+            </select>
+          </label>
+          <label v-if="!isPairPreset && form.layout_mode === 'from_start'" class="drilling-field">
+            <span>Количество отверстий</span>
+            <input v-model.number="form.count" class="text-input drilling-input" type="number" step="1" min="1" max="50" />
+          </label>
+
+          <label class="drilling-field">
+            <span>{{ isPairPreset ? 'Rastex Ø, мм' : 'Диаметр Ø, мм' }}</span>
+            <input v-model.number="form.diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+          </label>
+          <label class="drilling-field">
+            <span>{{ isPairPreset ? 'Rastex глуб., мм' : 'Глубина, мм' }}</span>
+            <input v-model.number="form.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+          </label>
+
+          <template v-if="isPairPreset">
+            <label class="drilling-field">
+              <span>Шкант Ø, мм</span>
+              <input v-model.number="form.dowel_diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+            </label>
+            <label class="drilling-field">
+              <span>Шкант глуб., мм</span>
+              <input v-model.number="form.dowel_depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+            </label>
+            <label class="drilling-check drilling-field-wide">
+              <input v-model="form.rastex_first" type="checkbox" />
+              <span>Rastex 15 ближе к краю (37 мм), шкант на +32 мм (69 мм)</span>
+            </label>
+          </template>
+
+          <label v-if="form.preset === 'rastex15_cam'" class="drilling-check drilling-field-wide">
+            <input v-model="form.create_paired_edge_drilling" type="checkbox" />
+            <span>Также создать торцевую присадку ввода штока Ø8×34 на грани {{ form.reference_edge }}</span>
+          </label>
+        </template>
+
+        <template v-else>
+          <div class="drilling-field drilling-field-wide">
+            <span>Линия разметки (U1, V1 → U2, V2), мм</span>
+            <div class="custom-line-inputs">
+              <input v-model.number="form.custom_line.start_u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U1" />
+              <input v-model.number="form.custom_line.start_v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V1" />
+              <span>→</span>
+              <input v-model.number="form.custom_line.end_u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U2" />
+              <input v-model.number="form.custom_line.end_v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V2" />
+            </div>
+          </div>
+          <div class="drilling-field drilling-field-wide">
+            <span>Отверстия (U, V, Ø, глубина), мм</span>
+            <div v-for="(hole, idx) in form.custom_holes" :key="idx" class="custom-hole-row">
+              <input v-model.number="hole.u_mm" class="text-input drilling-input" type="number" step="0.5" aria-label="U, мм" title="U, мм" />
+              <input v-model.number="hole.v_mm" class="text-input drilling-input" type="number" step="0.5" aria-label="V, мм" title="V, мм" />
+              <input v-model.number="hole.diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" aria-label="Диаметр, мм" title="Ø, мм" />
+              <input v-model.number="hole.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" aria-label="Глубина, мм" title="Глубина, мм" />
+              <button class="edge-batch-btn edge-batch-clear" type="button" :disabled="form.custom_holes.length <= 1" @click="removeCustomHoleRow(idx)">×</button>
+            </div>
+            <button class="button button-secondary button-xs" type="button" @click="addCustomHoleRow">+ Отверстие</button>
+          </div>
+        </template>
+      </div>
+
+      <div class="drilling-preview-row">
+        <div class="drilling-svg-wrap" :title="`Предпросмотр грани ${form.face_number}: ${previewGeometry.uMax}×${previewGeometry.vMax} мм`">
+          <svg :viewBox="svgBox.viewBox" class="drilling-svg" preserveAspectRatio="xMidYMid meet">
+            <rect
+              x="0"
+              y="0"
+              :width="previewGeometry.uMax"
+              :height="previewGeometry.vMax"
+              class="svg-face-rect"
+              :stroke-width="svgBox.strokeW"
+            />
+            <line
+              :x1="previewGeometry.line.start_u_mm"
+              :y1="previewGeometry.vMax - previewGeometry.line.start_v_mm"
+              :x2="previewGeometry.line.end_u_mm"
+              :y2="previewGeometry.vMax - previewGeometry.line.end_v_mm"
+              class="svg-drilling-line"
+              :stroke-width="svgBox.strokeW * 1.1"
+            />
+            <circle
+              v-for="(hole, idx) in previewGeometry.holes"
+              :key="idx"
+              :cx="hole.u_mm"
+              :cy="previewGeometry.vMax - hole.v_mm"
+              :r="Math.max(hole.diameter_mm / 2, svgBox.strokeW * 1.5)"
+              class="svg-hole"
+              :class="`kind-${hole.kind}`"
+              :stroke-width="svgBox.strokeW"
+            />
+          </svg>
+        </div>
+        <div class="drilling-preview-meta">
+          <div><strong>{{ faceLabel(form.face_number) }}</strong> ({{ tree.formatNumber(previewGeometry.uMax) }} × {{ tree.formatNumber(previewGeometry.vMax) }} мм)</div>
+          <div>Отверстий: <strong>{{ previewGeometry.holes.length }}</strong></div>
+          <label class="drilling-check">
+            <input v-model="form.apply_immediately" type="checkbox" />
+            <span>Сразу прорезать в SketchUp</span>
+          </label>
+          <div class="drilling-form-buttons">
+            <button class="button button-primary button-xs" type="submit" :disabled="isBusy">Добавить присадку</button>
+            <button class="button button-secondary button-xs" type="button" @click="showAddForm = false">Отмена</button>
+          </div>
+        </div>
+      </div>
+    </form>
+
+    <ul v-if="drillings.length" class="drilling-list">
+      <li
+        v-for="drilling in drillings"
+        :key="drilling.id"
+        :data-object-id="drilling.id"
+        class="drilling-item"
+        :class="{ applied: drilling.applied, current: tree.selectedObjectId === drilling.id }"
+      >
+        <div
+          class="drilling-item-main"
+          tabindex="0"
+          title="Выбрать присадку в SketchUp"
+          @click="tree.select(drilling.id)"
+          @keydown.enter.prevent="tree.select(drilling.id)"
+        >
+          <button
+            class="icon-button drilling-expand-btn"
+            type="button"
+            :aria-expanded="!!openHoles[drilling.id]"
+            title="Показать функциональные координаты отверстий"
+            @click.stop="toggleHolesList(drilling.id)"
+          >
+            <span class="chevron" :class="{ open: !!openHoles[drilling.id] }" aria-hidden="true">▸</span>
+          </button>
+          <span class="face-badge" :class="drilling.face_number >= 5 ? 'flat' : 'edge'">
+            {{ faceLabel(drilling.face_number) }}
+          </span>
+          <div class="drilling-item-info">
+            <div class="drilling-item-title">
+              <span>{{ drilling.name }}</span>
+              <span class="drilling-status" :class="drilling.applied ? 'is-applied' : 'is-markup'">
+                {{ drilling.applied ? 'Применено' : 'Разметка' }}
+              </span>
+              <span v-if="tree.selecting === drilling.id" class="drilling-selecting">· выбор в SketchUp…</span>
+            </div>
+            <div class="drilling-item-meta">
+              Линия ({{ tree.formatNumber(drilling.line.start_u_mm) }}, {{ tree.formatNumber(drilling.line.start_v_mm) }})
+              → ({{ tree.formatNumber(drilling.line.end_u_mm) }}, {{ tree.formatNumber(drilling.line.end_v_mm) }}) мм
+              · {{ drilling.holes.length }} отв.
+            </div>
+          </div>
+          <div class="drilling-item-actions" @click.stop>
+            <button
+              class="button button-xs"
+              :class="drilling.applied ? 'button-secondary' : 'button-primary'"
+              type="button"
+              :disabled="isBusy"
+              :title="drilling.applied ? 'Убрать отверстия из геометрии, оставить разметку' : 'Применить присадку — прорезать отверстия в панели SketchUp'"
+              @click="tree.applyDrilling(drilling, !drilling.applied)"
+            >
+              {{ drilling.applied ? 'Сбросить' : 'Применить' }}
+            </button>
+            <button
+              class="edge-batch-btn edge-batch-clear"
+              type="button"
+              :disabled="isBusy"
+              title="Удалить присадку"
+              aria-label="Удалить присадку"
+              @click="tree.deleteDrilling(drilling)"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        <div v-if="openHoles[drilling.id]" class="drilling-holes-box">
+          <table class="holes-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>U, мм</th>
+                <th>V, мм</th>
+                <th>Ø, мм</th>
+                <th>Глуб., мм</th>
+                <th>Тип</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="(hole, hIdx) in drilling.holes" :key="hIdx">
+                <td>{{ hIdx + 1 }}</td>
+                <td class="numeric">{{ tree.formatNumber(hole.u_mm) }}</td>
+                <td class="numeric">{{ tree.formatNumber(hole.v_mm) }}</td>
+                <td class="numeric">Ø{{ tree.formatNumber(hole.diameter_mm) }}</td>
+                <td class="numeric">{{ tree.formatNumber(hole.depth_mm) }}</td>
+                <td>{{ holeKindLabel(hole.kind) }}</td>
+                <td>
+                  <button
+                    class="edge-batch-btn edge-batch-clear"
+                    type="button"
+                    :disabled="isBusy"
+                    title="Удалить отверстие"
+                    @click="removeSingleHole(drilling, hIdx)"
+                  >
+                    ×
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div class="holes-footer">
+            <form v-if="addingHoleFor === drilling.id" class="add-hole-inline" @submit.prevent="submitSingleHole(drilling)">
+              <input v-model.number="newHoleDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="U, мм" />
+              <input v-model.number="newHoleDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="V, мм" />
+              <input v-model.number="newHoleDraft.diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Ø" title="Ø, мм" />
+              <input v-model.number="newHoleDraft.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Глуб." title="Глубина, мм" />
+              <button class="button button-primary button-xs" type="submit" :disabled="isBusy">OK</button>
+              <button class="button button-secondary button-xs" type="button" @click="addingHoleFor = ''">×</button>
+            </form>
+            <button v-else class="button button-secondary button-xs" type="button" :disabled="isBusy" @click="startAddSingleHole(drilling)">
+              + Отверстие
+            </button>
+          </div>
+        </div>
+      </li>
+    </ul>
+    <p v-else-if="!showAddForm" class="drilling-empty">
+      Присадок для этой панели пока нет. Нажмите «+ Присадка», чтобы задать линию и отверстия по Мастер 32 (Rastex 15 / шканты).
+    </p>
+  </div>
+</template>

@@ -12,13 +12,31 @@ module SketchupLink
     POSITION_PROPERTIES = %w[x_mm y_mm z_mm].freeze
     SIZE_PROPERTIES = %w[width_mm height_mm thickness_mm].freeze
     EDGE_PROPERTIES = %w[edge_front_mm edge_back_mm edge_left_mm edge_right_mm].freeze
-    MIN_EDGE_MM = 0.1
-    MAX_EDGE_MM = 50.0
+    MIN_EDGE_MM = 0.2
+    MAX_EDGE_MM = 2.0
     ROTATION_AXES = {
       'x' => Geom::Vector3d.new(1, 0, 0),
       'y' => Geom::Vector3d.new(0, 1, 0),
       'z' => Geom::Vector3d.new(0, 0, 1)
     }.freeze
+
+    # Canonical numbered faces of a Panel (1..6):
+    #   1..4: edges Ш1 (-Y), Ш2 (+Y), В1 (-X), В2 (+X)
+    #   5..6: flat faces Верх (+Z), Низ (-Z)
+    FACES = {
+      1 => { number: 1, code: 'Ш1', key: 'front', label: 'Торец Ш1 (-Y)', kind: 'edge', normal: [0, -1, 0] },
+      2 => { number: 2, code: 'Ш2', key: 'back', label: 'Торец Ш2 (+Y)', kind: 'edge', normal: [0, 1, 0] },
+      3 => { number: 3, code: 'В1', key: 'left', label: 'Торец В1 (-X)', kind: 'edge', normal: [-1, 0, 0] },
+      4 => { number: 4, code: 'В2', key: 'right', label: 'Торец В2 (+X)', kind: 'edge', normal: [1, 0, 0] },
+      5 => { number: 5, code: 'Верх', key: 'top', label: 'Верхняя пласть (+Z)', kind: 'face', normal: [0, 0, 1] },
+      6 => { number: 6, code: 'Низ', key: 'bottom', label: 'Нижняя пласть (-Z)', kind: 'face', normal: [0, 0, -1] }
+    }.freeze
+
+    def self.face_info(face_number)
+      FACES.fetch(face_number.to_i) do
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
+    end
 
     attr_accessor :width_mm, :height_mm, :thickness_mm,
                   :edge_front_mm, :edge_back_mm, :edge_left_mm, :edge_right_mm
@@ -71,6 +89,65 @@ module SketchupLink
 
     def object_type
       'Panel'
+    end
+
+    # Drillings referencing this panel (stored separately in ObjectRegistry).
+    def drillings
+      SketchupLink.object_registry.drillings_for_panel(@id)
+    end
+
+    # Finds the SketchUp child markup group representing a specific Drilling on this panel.
+    def drilling_group(drilling_id, model = Sketchup.active_model)
+      group = entity(model)
+      return nil unless group
+
+      group.entities.grep(Sketchup::Group).find do |child|
+        child.valid? && child.get_attribute(DICT_NAME, 'drilling_id') == drilling_id
+      end
+    end
+
+    # Returns [u_max_mm, v_max_mm, max_depth_mm] for the numbered face (1..6).
+    def face_dimensions_mm(face_number)
+      case face_number.to_i
+      when 1, 2 then [@width_mm.to_f, @thickness_mm.to_f, @height_mm.to_f]
+      when 3, 4 then [@height_mm.to_f, @thickness_mm.to_f, @width_mm.to_f]
+      when 5, 6 then [@width_mm.to_f, @height_mm.to_f, @thickness_mm.to_f]
+      else
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
+    end
+
+    # Outward unit normal vector of the numbered face (1..6) in panel local coordinates.
+    def face_outward_normal(face_number)
+      nx, ny, nz = self.class.face_info(face_number)[:normal]
+      Geom::Vector3d.new(nx, ny, nz)
+    end
+
+    # Unit vectors [u_vec, v_vec] spanning the 2D coordinate system of face_number (1..6).
+    def face_axes_3d(face_number)
+      case face_number.to_i
+      when 1, 2 then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 0, 1)]
+      when 3, 4 then [Geom::Vector3d.new(0, 1, 0), Geom::Vector3d.new(0, 0, 1)]
+      when 5, 6 then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 1, 0)]
+      else
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
+    end
+
+    # Maps 2D local coordinates (u_mm, v_mm) on face_number (1..6) to a 3D Point3d in panel
+    # local coordinates, optionally offset outward along the face normal by outward_offset_mm.
+    def face_point_3d(face_number, u_mm, v_mm, outward_offset_mm = 0.0)
+      off = outward_offset_mm.to_f
+      case face_number.to_i
+      when 1 then Geom::Point3d.new(u_mm.mm, (-off).mm, v_mm.mm)
+      when 2 then Geom::Point3d.new(u_mm.mm, (@height_mm + off).mm, v_mm.mm)
+      when 3 then Geom::Point3d.new((-off).mm, u_mm.mm, v_mm.mm)
+      when 4 then Geom::Point3d.new((@width_mm + off).mm, u_mm.mm, v_mm.mm)
+      when 5 then Geom::Point3d.new(u_mm.mm, v_mm.mm, (@thickness_mm + off).mm)
+      when 6 then Geom::Point3d.new(u_mm.mm, v_mm.mm, (-off).mm)
+      else
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
     end
 
     def x_mm
@@ -290,6 +367,196 @@ module SketchupLink
         build_plain_box(entities, w, h, t, core_color)
       else
         build_banded_box(entities, w, h, t, ef, eb, el, er, core_color)
+      end
+
+      panel_drillings = drillings
+      unless panel_drillings.empty?
+        applied_drillings = panel_drillings.select(&:applied)
+        apply_drilling_holes(entities, applied_drillings, bore_color(core_color)) unless applied_drillings.empty?
+        build_drilling_markup(entities, panel_drillings)
+      end
+    end
+
+    def bore_color(core_color)
+      Sketchup::Color.new(
+        (core_color.red * 0.68).round,
+        (core_color.green * 0.68).round,
+        (core_color.blue * 0.68).round
+      )
+    end
+
+    # Cuts real 3D cylindrical holes into the panel solid for every applied Drilling.
+    # Flat-face holes (5, 6) are cut first so edge holes (1..4) that meet a cam pocket
+    # (e.g. Hettich Rastex 15 Ø8x34 meeting Ø15x13) terminate cleanly at the pocket wall.
+    def apply_drilling_holes(entities, applied_drillings, inner_color)
+      flat_holes = []
+      edge_holes = []
+      applied_drillings.each do |drilling|
+        drilling.holes.each do |hole|
+          if drilling.face_number == 5 || drilling.face_number == 6
+            flat_holes << [drilling.face_number, hole]
+          else
+            edge_holes << [drilling.face_number, hole]
+          end
+        end
+      end
+
+      flat_cylinders = []
+      flat_holes.each do |face_number, hole|
+        cut_depth = cut_single_hole(entities, face_number, hole, inner_color, nil)
+        next unless cut_depth && cut_depth > 0
+
+        r = hole[:diameter_mm] / 2.0
+        z_min = face_number == 5 ? (@thickness_mm - cut_depth) : 0.0
+        z_max = face_number == 5 ? @thickness_mm.to_f : cut_depth
+        flat_cylinders << {
+          x_mm: hole[:u_mm],
+          y_mm: hole[:v_mm],
+          z_min_mm: z_min,
+          z_max_mm: z_max,
+          r_mm: r
+        }
+      end
+
+      edge_holes.each do |face_number, hole|
+        max_non_intersecting = max_edge_bore_before_pocket(face_number, hole, flat_cylinders)
+        cut_single_hole(entities, face_number, hole, inner_color, max_non_intersecting)
+      end
+    end
+
+    def max_edge_bore_before_pocket(face_number, hole, flat_cylinders)
+      return nil if flat_cylinders.empty?
+
+      r_edge = hole[:diameter_mm] / 2.0
+      u = hole[:u_mm]
+      v = hole[:v_mm]
+      limit = nil
+
+      flat_cylinders.each do |cyl|
+        next if (v + r_edge) < cyl[:z_min_mm] - 0.1 || (v - r_edge) > cyl[:z_max_mm] + 0.1
+
+        wall_dist = case face_number
+                    when 1
+                      next unless (u - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
+                      cyl[:y_mm] - cyl[:r_mm]
+                    when 2
+                      next unless (u - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
+                      (@height_mm - cyl[:y_mm]) - cyl[:r_mm]
+                    when 3
+                      next unless (u - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
+                      cyl[:x_mm] - cyl[:r_mm]
+                    when 4
+                      next unless (u - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
+                      (@width_mm - cyl[:x_mm]) - cyl[:r_mm]
+                    end
+        next unless wall_dist && wall_dist > 1.0
+
+        candidate = wall_dist - 0.15
+        limit = candidate if limit.nil? || candidate < limit
+      end
+      limit
+    end
+
+    def cut_single_hole(entities, face_number, hole, inner_color, pocket_limit_mm)
+      u_max, v_max, max_depth = face_dimensions_mm(face_number)
+      u = hole[:u_mm].to_f
+      v = hole[:v_mm].to_f
+      radius = hole[:diameter_mm].to_f / 2.0
+      depth = [hole[:depth_mm].to_f, max_depth].min
+      depth = [depth, pocket_limit_mm].min if pocket_limit_mm && pocket_limit_mm > 0.5
+      return nil unless radius > 0.1 && depth > 0.1
+      return nil if u <= radius + 0.05 || u >= (u_max - radius - 0.05)
+      return nil if v <= radius + 0.05 || v >= (v_max - radius - 0.05)
+
+      center = face_point_3d(face_number, u, v, 0.0)
+      normal = face_outward_normal(face_number)
+      radius_inch = radius.mm
+      eps = 0.08.mm
+
+      entities.add_circle(center, normal, radius_inch, 24)
+
+      hole_faces = entities.grep(Sketchup::Face).select do |face|
+        next false unless face.valid? && face.normal.parallel?(normal)
+        next false unless center.distance_to_plane(face.plane) < 0.05.mm
+
+        face.vertices.all? { |vertex| vertex.position.distance(center) <= radius_inch + eps }
+      end
+      return nil if hole_faces.empty?
+
+      before_faces = entities.grep(Sketchup::Face)
+      through = depth >= (max_depth - 0.05)
+      effective_depth = through ? max_depth : depth
+
+      hole_faces.each do |face|
+        next unless face.valid?
+
+        push_dist = face.normal.dot(normal) > 0 ? -effective_depth.mm : effective_depth.mm
+        face.pushpull(push_dist)
+      end
+
+      (entities.grep(Sketchup::Face) - before_faces).each do |new_face|
+        new_face.material = inner_color if new_face.valid?
+      end
+      effective_depth
+    rescue StandardError => error
+      puts "SketchUp Link could not cut hole on panel #{@id} face #{face_number}: #{error.message}"
+      nil
+    end
+
+    # Draws non-destructive drilling lines, center crosshairs, construction points (for snapping),
+    # and preview circles (for unapplied drillings) slightly proud of each face.
+    # Each Drilling gets its own child group tagged with 'drilling_id' so it can be selected
+    # individually in SketchUp and synchronized with the WebUI tree.
+    def build_drilling_markup(entities, panel_drillings)
+      offset_mm = 0.2
+
+      panel_drillings.each do |drilling|
+        markup = entities.add_group
+        markup.name = drilling.name
+        markup.set_attribute(DICT_NAME, 'markup', true)
+        markup.set_attribute(DICT_NAME, 'drilling_id', drilling.id)
+        m_entities = markup.entities
+
+        face = drilling.face_number
+        normal = face_outward_normal(face)
+        u_vec, v_vec = face_axes_3d(face)
+
+        if drilling.line
+          line = drilling.line
+          p1 = face_point_3d(face, line[:start_u_mm], line[:start_v_mm], offset_mm)
+          p2 = face_point_3d(face, line[:end_u_mm], line[:end_v_mm], offset_mm)
+          if p1.distance(p2) > 0.05.mm
+            m_entities.add_line(p1, p2)
+            dir = (p2 - p1)
+            dir.length = 1.0
+            perp = normal * dir
+            if perp.length > 1e-6
+              tick = (face == 5 || face == 6 ? 2.5 : 1.5).mm
+              perp.length = tick
+              m_entities.add_line(p1.offset(perp), p1.offset(perp.reverse))
+              m_entities.add_line(p2.offset(perp), p2.offset(perp.reverse))
+            end
+          end
+        end
+
+        drilling.holes.each do |hole|
+          center = face_point_3d(face, hole[:u_mm], hole[:v_mm], offset_mm)
+          m_entities.add_cpoint(center)
+
+          cross = [2.5, hole[:diameter_mm] * 0.35].min.mm
+          du = u_vec.clone
+          du.length = cross
+          dv = v_vec.clone
+          dv.length = cross
+          m_entities.add_line(center.offset(du), center.offset(du.reverse))
+          m_entities.add_line(center.offset(dv), center.offset(dv.reverse))
+
+          unless drilling.applied
+            m_entities.add_circle(center, normal, (hole[:diameter_mm] / 2.0).mm, 24)
+          end
+        end
+
+        markup.erase! if m_entities.length == 0
       end
     end
 

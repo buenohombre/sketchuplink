@@ -7,6 +7,49 @@ module SketchupLink
 
     def initialize
       @objects = {}
+      @drillings = {}
+    end
+
+    def drillings
+      @drillings.values
+    end
+
+    def find_drilling(id)
+      @drillings[id]
+    end
+
+    def drillings_for_panel(panel_id)
+      @drillings.values
+                .select { |drilling| drilling.panel_id == panel_id }
+                .sort_by { |drilling| [drilling.position, drilling.id] }
+    end
+
+    def set_panel_drillings(panel_id, new_drillings, model = Sketchup.active_model)
+      old_ids = @drillings.values.select { |d| d.panel_id == panel_id }.map(&:id)
+      old_ids.each do |old_id|
+        @drillings.delete(old_id)
+        Drilling.delete_from_model(model, old_id)
+      end
+
+      new_drillings.each do |drilling|
+        @drillings[drilling.id] = drilling
+        Drilling.save_to_model(model, drilling)
+      end
+    end
+
+    def upsert_drilling(drilling, model = Sketchup.active_model)
+      @drillings[drilling.id] = drilling
+      Drilling.save_to_model(model, drilling)
+      drilling
+    end
+
+    def remove_drillings_for_panel(panel_id, model = Sketchup.active_model)
+      ids = @drillings.values.select { |d| d.panel_id == panel_id }.map(&:id)
+      ids.each do |drilling_id|
+        @drillings.delete(drilling_id)
+        Drilling.delete_from_model(model, drilling_id)
+      end
+      ids
     end
 
     # Every registered object (new, imported, restored by undo) is queued for sync;
@@ -90,6 +133,10 @@ module SketchupLink
     # Rebuilds all Ruby objects from the groups of the model. Geometry is not recreated.
     def reload_from_model(model)
       @objects.clear
+      @drillings.clear
+      Drilling.load_all_from_model(model).each do |drilling|
+        @drillings[drilling.id] = drilling
+      end
       SketchupLink.observe_entities(model.entities)
       model.entities.grep(Sketchup::Group).each do |group|
         import_entity(group, model.entities)
@@ -101,6 +148,7 @@ module SketchupLink
     # same attributes as the original, so it gets a new ID.
     def import_entity(group, parent_entities, parent: nil)
       return nil unless group.valid?
+      return nil if group.get_attribute(DICT_NAME, 'markup') == true
 
       type = group.get_attribute(DICT_NAME, 'type')
       return nil unless OBJECT_TYPES.include?(type)
@@ -176,7 +224,10 @@ module SketchupLink
     def forget_object(object)
       ids = [object.id]
       ids.concat(object.descendants.map(&:id)) if object.is_a?(PanelContainer)
-      ids.each { |id| @objects.delete(id) }
+      ids.each do |id|
+        @objects.delete(id)
+        @drillings.delete_if { |_drilling_id, drilling| drilling.panel_id == id }
+      end
       object.parent_container&.remove_child(object.id)
       ids
     end
@@ -187,7 +238,9 @@ module SketchupLink
       object = @objects[id]
       return [] unless object
 
+      model = Sketchup.active_model
       ids = forget_object(object)
+      ids.each { |panel_id| remove_drillings_for_panel(panel_id, model) }
       object.erase(start_operation: start_operation)
       ids
     end

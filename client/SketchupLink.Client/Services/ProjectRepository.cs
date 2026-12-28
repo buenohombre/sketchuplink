@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using SketchupLink.Client.Api;
 using SketchupLink.Client.Data;
@@ -7,6 +8,11 @@ namespace SketchupLink.Client.Services;
 public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> contextFactory)
     : IProjectRepository
 {
+    private static readonly JsonSerializerOptions HolesJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    };
+
     /// <summary>Maximum nesting of PanelContainers (the same limit as in the plugin).</summary>
     public const int MaxDepth = 32;
 
@@ -20,7 +26,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         var projects = await QueryProjects(db).ToListAsync(cancellationToken);
-        return projects.Select(Map).ToArray();
+        var drillingsByProject = await LoadDrillingsByProjectAsync(db, projects, cancellationToken);
+        return projects.Select(project => Map(project, drillingsByProject.GetValueOrDefault(project.Id, []))).ToArray();
     }
 
     public async Task<IReadOnlyList<ProjectResponse>> GetAsync(
@@ -31,7 +38,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         var projects = await QueryProjects(db)
             .Where(project => ids.Contains(project.Id))
             .ToListAsync(cancellationToken);
-        return projects.Select(Map).ToArray();
+        var drillingsByProject = await LoadDrillingsByProjectAsync(db, projects, cancellationToken);
+        return projects.Select(project => Map(project, drillingsByProject.GetValueOrDefault(project.Id, []))).ToArray();
     }
 
     public async Task<ProjectResponse> CreateAsync(string name, CancellationToken cancellationToken)
@@ -47,7 +55,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         };
         db.Projects.Add(project);
         await db.SaveChangesAsync(cancellationToken);
-        return Map(project);
+        return Map(project, []);
     }
 
     public async Task<bool> DeleteAsync(string id, CancellationToken cancellationToken)
@@ -284,6 +292,259 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             .Where(item => item.Id == projectId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, now), cancellationToken);
 
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DrillingResponse>> AddDrillingsAsync(
+        string projectId,
+        string panelId,
+        IReadOnlyList<DrillingPatternGenerator.GeneratedDrilling> items,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelExists = await db.Panels
+            .AnyAsync(p => p.Id == panelId && p.Container!.ProjectId == projectId, cancellationToken);
+        if (!panelExists)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelNotFoundException(projectId, "", panelId);
+        }
+
+        var nextPosition = await db.Drillings
+            .Where(d => d.PanelId == panelId)
+            .Select(d => (int?)d.Position)
+            .MaxAsync(cancellationToken) ?? -1;
+
+        var now = DateTimeOffset.UtcNow;
+        var entities = new List<DrillingEntity>(items.Count);
+        foreach (var item in items)
+        {
+            nextPosition++;
+            var entity = new DrillingEntity
+            {
+                Id = $"drilling-{Guid.NewGuid():N}"[..25],
+                PanelId = panelId,
+                Position = nextPosition,
+                Name = item.Name.Length > SketchupLinkDbContext.NameMaxLength
+                    ? item.Name[..SketchupLinkDbContext.NameMaxLength]
+                    : item.Name,
+                FaceNumber = item.FaceNumber,
+                Preset = item.Preset,
+                Applied = applied,
+                LineStartUMm = item.Line.StartUMm,
+                LineStartVMm = item.Line.StartVMm,
+                LineEndUMm = item.Line.EndUMm,
+                LineEndVMm = item.Line.EndVMm,
+                HolesJson = JsonSerializer.Serialize(item.Holes, HolesJsonOptions),
+                UpdatedAt = now
+            };
+            entities.Add(entity);
+            db.Drillings.Add(entity);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return entities.Select(MapDrilling).ToArray();
+    }
+
+    public async Task<DrillingResponse> UpdateDrillingAsync(
+        string projectId,
+        string drillingId,
+        string name,
+        int faceNumber,
+        string preset,
+        DrillingLine line,
+        IReadOnlyList<DrillingHole> holes,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var entity = await db.Drillings
+            .FirstOrDefaultAsync(d => d.Id == drillingId && d.Panel!.Container!.ProjectId == projectId, cancellationToken);
+        if (entity is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new DrillingNotFoundException(projectId, drillingId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        entity.Name = name.Length > SketchupLinkDbContext.NameMaxLength
+            ? name[..SketchupLinkDbContext.NameMaxLength]
+            : name;
+        entity.FaceNumber = faceNumber;
+        entity.Preset = preset;
+        entity.LineStartUMm = line.StartUMm;
+        entity.LineStartVMm = line.StartVMm;
+        entity.LineEndUMm = line.EndUMm;
+        entity.LineEndVMm = line.EndVMm;
+        entity.HolesJson = JsonSerializer.Serialize(holes, HolesJsonOptions);
+        entity.UpdatedAt = now;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return MapDrilling(entity);
+    }
+
+    public async Task<string> SetDrillingAppliedAsync(
+        string projectId,
+        string drillingId,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var entity = await db.Drillings
+            .FirstOrDefaultAsync(d => d.Id == drillingId && d.Panel!.Container!.ProjectId == projectId, cancellationToken);
+        if (entity is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new DrillingNotFoundException(projectId, drillingId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        entity.Applied = applied;
+        entity.UpdatedAt = now;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return entity.PanelId;
+    }
+
+    public async Task SetPanelDrillingsAppliedAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelExists = await db.Panels
+            .AnyAsync(p => p.Id == panelId && p.Container!.ProjectId == projectId, cancellationToken);
+        if (!panelExists)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelNotFoundException(projectId, "", panelId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await db.Drillings
+            .Where(d => d.PanelId == panelId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(d => d.Applied, applied)
+                .SetProperty(d => d.UpdatedAt, now),
+                cancellationToken);
+
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<string> DeleteDrillingAsync(
+        string projectId,
+        string drillingId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelId = await db.Drillings
+            .Where(d => d.Id == drillingId && d.Panel!.Container!.ProjectId == projectId)
+            .Select(d => d.PanelId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (panelId is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new DrillingNotFoundException(projectId, drillingId);
+        }
+
+        await db.Drillings
+            .Where(d => d.Id == drillingId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return panelId;
+    }
+
+    public async Task CopyPanelDrillingsAsync(
+        string projectId,
+        IReadOnlyDictionary<string, string> panelIdMap,
+        CancellationToken cancellationToken)
+    {
+        if (panelIdMap.Count == 0)
+        {
+            return;
+        }
+
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var sourceIds = panelIdMap.Keys.ToArray();
+        var sources = await db.Drillings
+            .AsNoTracking()
+            .Where(d => sourceIds.Contains(d.PanelId))
+            .OrderBy(d => d.Position)
+            .ThenBy(d => d.Id)
+            .ToListAsync(cancellationToken);
+
+        if (sources.Count == 0)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var src in sources)
+        {
+            if (!panelIdMap.TryGetValue(src.PanelId, out var targetPanelId))
+            {
+                continue;
+            }
+            db.Drillings.Add(new DrillingEntity
+            {
+                Id = $"drilling-{Guid.NewGuid():N}"[..25],
+                PanelId = targetPanelId,
+                Position = src.Position,
+                Name = src.Name,
+                FaceNumber = src.FaceNumber,
+                Preset = src.Preset,
+                Applied = src.Applied,
+                LineStartUMm = src.LineStartUMm,
+                LineStartVMm = src.LineStartVMm,
+                LineEndUMm = src.LineEndUMm,
+                LineEndVMm = src.LineEndVMm,
+                HolesJson = src.HolesJson,
+                UpdatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -806,7 +1067,61 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             .Include(project => project.PanelContainers)
             .ThenInclude(container => container.Panels);
 
-    private static ProjectResponse Map(ProjectEntity project)
+    private static async Task<Dictionary<string, IReadOnlyList<DrillingResponse>>> LoadDrillingsByProjectAsync(
+        SketchupLinkDbContext db,
+        IReadOnlyList<ProjectEntity> projects,
+        CancellationToken cancellationToken)
+    {
+        var panelToProject = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            foreach (var container in project.PanelContainers)
+            {
+                foreach (var panel in container.Panels)
+                {
+                    panelToProject[panel.Id] = project.Id;
+                }
+            }
+        }
+
+        if (panelToProject.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<DrillingResponse>>(StringComparer.Ordinal);
+        }
+
+        var panelIds = panelToProject.Keys.ToArray();
+        var rows = await db.Drillings
+            .AsNoTracking()
+            .Where(d => panelIds.Contains(d.PanelId))
+            .OrderBy(d => d.PanelId)
+            .ThenBy(d => d.Position)
+            .ThenBy(d => d.Id)
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .GroupBy(d => panelToProject[d.PanelId], StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<DrillingResponse>)group.Select(MapDrilling).ToArray(),
+                StringComparer.Ordinal);
+    }
+
+    private static DrillingResponse MapDrilling(DrillingEntity entity)
+    {
+        var holes = JsonSerializer.Deserialize<List<DrillingHole>>(entity.HolesJson, HolesJsonOptions) ?? [];
+        return new DrillingResponse(
+            entity.Id,
+            entity.PanelId,
+            entity.Name,
+            entity.FaceNumber,
+            entity.Preset,
+            entity.Applied,
+            entity.Position,
+            new DrillingLine(entity.LineStartUMm, entity.LineStartVMm, entity.LineEndUMm, entity.LineEndVMm),
+            holes);
+    }
+
+    private static ProjectResponse Map(ProjectEntity project, IReadOnlyList<DrillingResponse> drillings)
     {
         var children = project.PanelContainers
             .ToLookup(container => container.ParentContainerId ?? string.Empty, StringComparer.Ordinal);
@@ -847,7 +1162,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             project.Name,
             project.CreatedAt,
             project.UpdatedAt,
-            MapLevel(string.Empty, 1));
+            MapLevel(string.Empty, 1),
+            drillings);
     }
 
     #endregion

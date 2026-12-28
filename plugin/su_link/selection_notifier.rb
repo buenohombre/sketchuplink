@@ -42,9 +42,12 @@ module SketchupLink
       private
 
       def payload_for(model)
-        object = selected_object(model)
-        if object
-          { object_id: object.id, project_id: ProjectSync.project_of(object, model) }
+        selected = selected_object(model)
+        if selected.is_a?(Drilling)
+          owner = selected.panel
+          { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
+        elsif selected
+          { object_id: selected.id, project_id: ProjectSync.project_of(selected, model) }
         else
           { object_id: nil, project_id: nil }
         end
@@ -57,6 +60,12 @@ module SketchupLink
         registry = SketchupLink.object_registry
         selection.each do |entity|
           next unless entity.is_a?(Sketchup::Group) && entity.valid?
+
+          drilling_id = entity.get_attribute(DICT_NAME, 'drilling_id')
+          if drilling_id
+            drilling = registry.find_drilling(drilling_id)
+            return drilling if drilling
+          end
 
           id = entity.get_attribute(DICT_NAME, 'id')
           object = registry.find(id) if id

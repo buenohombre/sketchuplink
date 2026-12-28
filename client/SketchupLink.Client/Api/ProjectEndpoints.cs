@@ -126,6 +126,89 @@ public static class ProjectEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/move", async Task<Ok<ProjectResponse>> (
+            string id,
+            string containerId,
+            string panelId,
+            MovePanelRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.MovePanelAsync(id, containerId, panelId, request, cancellationToken)))
+        .WithName("MovePanel")
+        .WithSummary("Move a panel to exact (x_mm, y_mm, z_mm) coordinates relative to its container")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        projects.MapGet("/{id}/drillings", Ok<IReadOnlyList<DrillingResponse>> (
+            string id,
+            string? panel_id,
+            IProjectService service) =>
+            TypedResults.Ok(service.GetDrillings(id, panel_id)))
+        .WithName("ListDrillings")
+        .WithSummary("List Drillings of a project (optionally filtered by panel_id)")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/drillings", async Task<Created<CreateDrillingResult>> (
+            string id,
+            CreateDrillingRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await service.CreateDrillingAsync(id, request, cancellationToken);
+            return TypedResults.Created($"/api/projects/{id}/drillings", result);
+        })
+        .WithName("CreateDrilling")
+        .WithSummary("Create a Drilling (Master 32 / Hettich Rastex 15 / dowel / custom) referencing a panel and face 1..6")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPut("/{id}/drillings/{drillingId}", async Task<Ok<ProjectResponse>> (
+            string id,
+            string drillingId,
+            UpdateDrillingRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.UpdateDrillingAsync(id, drillingId, request, cancellationToken)))
+        .WithName("UpdateDrilling")
+        .WithSummary("Update a Drilling's face, line and functional holes")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/drillings/{drillingId}/apply", async Task<Ok<ProjectResponse>> (
+            string id,
+            string drillingId,
+            ApplyDrillingRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.ApplyDrillingAsync(id, drillingId, request.Applied, cancellationToken)))
+        .WithName("ApplyDrilling")
+        .WithSummary("Apply (cut 3D holes in SketchUp) or unapply (revert to marking lines) a Drilling")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/panels/{panelId}/drillings/apply", async Task<Ok<ProjectResponse>> (
+            string id,
+            string panelId,
+            ApplyDrillingRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.ApplyPanelDrillingsAsync(id, panelId, request.Applied, cancellationToken)))
+        .WithName("ApplyPanelDrillings")
+        .WithSummary("Apply or unapply all Drillings belonging to a panel")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapDelete("/{id}/drillings/{drillingId}", async Task<Ok<ProjectResponse>> (
+            string id,
+            string drillingId,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.DeleteDrillingAsync(id, drillingId, cancellationToken)))
+        .WithName("DeleteDrilling")
+        .WithSummary("Delete a Drilling and rebuild the panel in SketchUp")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
         projects.MapPost("/{id}/panel-containers/{containerId}/copy", async Task<Created<SavePanelContainerResult>> (
             string id,
             string containerId,

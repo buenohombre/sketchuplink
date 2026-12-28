@@ -7,6 +7,7 @@ require 'net/http'
 require 'uri'
 
 require_relative 'su_link/objects/base_object'
+require_relative 'su_link/objects/drilling'
 require_relative 'su_link/objects/panel'
 require_relative 'su_link/objects/panel_container'
 require_relative 'su_link/object_registry'
@@ -34,6 +35,7 @@ require_relative 'su_link/commands/select_object'
 require_relative 'su_link/commands/set_object_visibility'
 require_relative 'su_link/commands/copy_project_panel_container'
 require_relative 'su_link/commands/rotate_panel'
+require_relative 'su_link/commands/sync_panel_drillings'
 
 module SketchupLink
   DEFAULT_WIDTH_MM = 600
@@ -68,7 +70,8 @@ module SketchupLink
     'select_object' => Commands::SelectObject,
     'set_object_visibility' => Commands::SetObjectVisibility,
     'copy_project_panel_container' => Commands::CopyProjectPanelContainer,
-    'rotate_panel' => Commands::RotatePanel
+    'rotate_panel' => Commands::RotatePanel,
+    'sync_panel_drillings' => Commands::SyncPanelDrillings
   }.freeze
 
   @request_queue ||= Queue.new

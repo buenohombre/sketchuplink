@@ -104,6 +104,31 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
+    public Task<Panel> UpdatePanelPositionAsync(
+        string panelId,
+        double xMm,
+        double yMm,
+        double zMm,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(
+            session => new UpdatePanelCommand(panelId)
+                .Set("x_mm", xMm)
+                .Set("y_mm", yMm)
+                .Set("z_mm", zMm)
+                .ExecuteAsync(session, cancellationToken),
+            cancellationToken);
+
+    public Task SyncPanelDrillingsAsync(
+        string panelId,
+        IReadOnlyList<Drilling> drillings,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(async session =>
+        {
+            await new SyncPanelDrillingsCommand(panelId, drillings)
+                .ExecuteAsync(session, cancellationToken);
+            return true;
+        }, cancellationToken);
+
     public Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new DeleteObjectCommand(id).ExecuteAsync(session, cancellationToken),

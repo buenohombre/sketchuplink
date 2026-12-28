@@ -1,5 +1,6 @@
 <script setup>
 import { computed, inject } from 'vue'
+import PanelDrillings from './PanelDrillings.vue'
 
 // One PanelContainer of the current project: its card, panels and nested containers.
 // Rendered recursively; state and actions come from App.vue (provide 'containerTree').
@@ -63,6 +64,12 @@ const edgePreviewTitle = (panel) => {
     .filter((side) => panel[side.key] != null)
     .map((side) => `${side.short}: ${tree.formatEdge(panel[side.key])} мм`)
   return active.length ? `Кромка: ${active.join(', ')}` : 'Без кромки'
+}
+
+const drillingStats = (panel) => {
+  const list = tree.drillingsForPanel(panel.id)
+  const applied = list.filter((d) => d.applied).length
+  return { total: list.length, applied }
 }
 </script>
 
@@ -277,14 +284,19 @@ const edgePreviewTitle = (panel) => {
                 <th scope="col">Ш × В × Т, мм</th>
                 <th scope="col">Кромка</th>
                 <th scope="col">Поворот 90°</th>
+                <th scope="col">Присадка</th>
+                <th scope="col" class="panel-vis-col" aria-label="Видимость"></th>
               </tr>
             </thead>
             <tbody>
+              <template v-for="(panel, index) in container.panels" :key="panel.id">
               <tr
-                v-for="(panel, index) in container.panels"
-                :key="panel.id"
                 :data-object-id="panel.id"
-                :class="{ current: tree.selectedObjectId === panel.id, 'panel-updating': !!tree.panelBusy[panel.id] }"
+                :class="{
+                  current: tree.selectedObjectId === panel.id,
+                  hidden: !!tree.hiddenObjects[panel.id],
+                  'panel-updating': !!tree.panelBusy[panel.id],
+                }"
                 tabindex="0"
                 title="Выбрать панель в SketchUp"
                 @click="tree.select(panel.id)"
@@ -380,7 +392,58 @@ const edgePreviewTitle = (panel) => {
                     </button>
                   </div>
                 </td>
+                <td class="drilling-cell-td">
+                  <button
+                    class="drilling-toggle-btn"
+                    :class="{
+                      open: !!tree.panelExpanded[panel.id],
+                      'has-drillings': drillingStats(panel).total > 0,
+                      'all-applied': drillingStats(panel).total > 0 && drillingStats(panel).applied === drillingStats(panel).total,
+                    }"
+                    type="button"
+                    :aria-expanded="!!tree.panelExpanded[panel.id]"
+                    :title="drillingStats(panel).total
+                      ? `Присадка: ${drillingStats(panel).total} (применено ${drillingStats(panel).applied})`
+                      : 'Открыть присадку панели'"
+                    @click.stop="tree.togglePanel(panel.id)"
+                  >
+                    <span class="chevron" :class="{ open: !!tree.panelExpanded[panel.id] }" aria-hidden="true">▸</span>
+                    <span v-if="drillingStats(panel).total > 0">
+                      {{ drillingStats(panel).total }}<template v-if="drillingStats(panel).applied > 0"> ({{ drillingStats(panel).applied }}✓)</template>
+                    </span>
+                    <span v-else>+</span>
+                  </button>
+                </td>
+                <td class="panel-vis-col">
+                  <button
+                    class="icon-button visibility-button panel-visibility-button"
+                    :class="{ 'is-hidden': !!tree.hiddenObjects[panel.id] }"
+                    type="button"
+                    :disabled="!!tree.busy || tree.togglingVisibility === panel.id"
+                    :aria-pressed="!!tree.hiddenObjects[panel.id]"
+                    :title="tree.hiddenObjects[panel.id] ? 'Показать панель в SketchUp' : 'Скрыть панель в SketchUp'"
+                    :aria-label="`${tree.hiddenObjects[panel.id] ? 'Показать' : 'Скрыть'} панель ${index + 1} в SketchUp`"
+                    @click.stop="tree.toggleVisibility(panel)"
+                  >
+                    <svg v-if="tree.hiddenObjects[panel.id]" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M2 2l12 12" />
+                      <path d="M6.5 6.6a2 2 0 0 0 2.9 2.9" />
+                      <path d="M3.9 4.5C2.5 5.4 1.6 6.8 1.2 8c1.1 2.7 3.7 4.5 6.8 4.5 1.2 0 2.3-.3 3.3-.8" />
+                      <path d="M6.3 3.7A7 7 0 0 1 8 3.5c3.1 0 5.7 1.8 6.8 4.5-.4.9-1 1.8-1.7 2.5" />
+                    </svg>
+                    <svg v-else viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M1.2 8C2.3 5.3 4.9 3.5 8 3.5s5.7 1.8 6.8 4.5c-1.1 2.7-3.7 4.5-6.8 4.5S2.3 10.7 1.2 8Z" />
+                      <circle cx="8" cy="8" r="2" />
+                    </svg>
+                  </button>
+                </td>
               </tr>
+              <tr v-if="tree.panelExpanded[panel.id]" class="drilling-subtree-row">
+                <td colspan="6" class="drilling-subtree-td">
+                  <PanelDrillings :panel="panel" />
+                </td>
+              </tr>
+              </template>
             </tbody>
           </table>
         </div>

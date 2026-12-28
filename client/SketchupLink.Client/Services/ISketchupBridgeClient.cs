@@ -75,6 +75,20 @@ public interface ISketchupBridgeClient
         double angleDeg,
         CancellationToken cancellationToken);
 
+    /// <summary>Moves a panel in SketchUp to exact coordinates relative to its parent container (mm).</summary>
+    Task<Panel> UpdatePanelPositionAsync(
+        string panelId,
+        double xMm,
+        double yMm,
+        double zMm,
+        CancellationToken cancellationToken);
+
+    /// <summary>Synchronizes all Drillings of a panel into SketchUp and rebuilds its marking lines and 3D holes.</summary>
+    Task SyncPanelDrillingsAsync(
+        string panelId,
+        IReadOnlyList<Drilling> drillings,
+        CancellationToken cancellationToken);
+
     /// <summary>Deletes a PanelContainer (with its content) or a panel from SketchUp.</summary>
     Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken);
 

@@ -92,6 +92,50 @@ public interface IProjectRepository
         double[]? transformation,
         CancellationToken cancellationToken);
 
+    /// <summary>Adds one or more Drilling records for a panel in the project.</summary>
+    Task<IReadOnlyList<DrillingResponse>> AddDrillingsAsync(
+        string projectId,
+        string panelId,
+        IReadOnlyList<DrillingPatternGenerator.GeneratedDrilling> items,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Updates an existing Drilling record.</summary>
+    Task<DrillingResponse> UpdateDrillingAsync(
+        string projectId,
+        string drillingId,
+        string name,
+        int faceNumber,
+        string preset,
+        DrillingLine line,
+        IReadOnlyList<DrillingHole> holes,
+        CancellationToken cancellationToken);
+
+    /// <summary>Sets the Applied flag on a single Drilling and returns its PanelId.</summary>
+    Task<string> SetDrillingAppliedAsync(
+        string projectId,
+        string drillingId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Sets the Applied flag on all Drillings of a panel.</summary>
+    Task SetPanelDrillingsAppliedAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a Drilling and returns the PanelId it referenced.</summary>
+    Task<string> DeleteDrillingAsync(
+        string projectId,
+        string drillingId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Copies all Drillings from source panel IDs to newly created copied panel IDs.</summary>
+    Task CopyPanelDrillingsAsync(
+        string projectId,
+        IReadOnlyDictionary<string, string> panelIdMap,
+        CancellationToken cancellationToken);
 }
 
 /// <param name="Created">True when the PanelContainer was not stored before.</param>
@@ -118,6 +162,9 @@ public sealed class PanelContainerNotFoundException(string projectId, string con
 
 public sealed class PanelNotFoundException(string projectId, string containerId, string panelId)
     : Exception($"Panel {panelId} not found in PanelContainer {containerId} of project {projectId}.");
+
+public sealed class DrillingNotFoundException(string projectId, string drillingId)
+    : Exception($"Drilling {drillingId} not found in project {projectId}.");
 
 /// <param name="Change">Changed projects and what changed.</param>
 /// <param name="SkippedIds">Objects that could not be stored (their project or container is missing).</param>

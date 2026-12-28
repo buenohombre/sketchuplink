@@ -24,7 +24,8 @@ public sealed class LoadProjectCommand(ProjectResponse project)
         var payload = new ProjectPayload(
             project.Id,
             project.Name,
-            project.PanelContainers.Select(ToPayload).ToArray());
+            project.PanelContainers.Select(ToPayload).ToArray(),
+            project.Drillings.Select(ToDrilling).ToArray());
 
         var response = await session.SendRequestAsync<LoadProjectResponse>(
             new LoadProjectRequest("load_project", payload),
@@ -55,6 +56,18 @@ public sealed class LoadProjectCommand(ProjectResponse project)
                 panel.Transformation)).ToArray(),
             container.Containers.Select(ToPayload).ToArray());
 
+    private static Drilling ToDrilling(DrillingResponse drilling) =>
+        new(
+            drilling.Id,
+            drilling.PanelId,
+            drilling.Name,
+            drilling.FaceNumber,
+            drilling.Preset,
+            drilling.Applied,
+            drilling.Position,
+            drilling.Line,
+            drilling.Holes);
+
     private sealed record LoadProjectRequest(
         [property: JsonPropertyName("command")] string Command,
         [property: JsonPropertyName("project")] ProjectPayload Project);
@@ -62,7 +75,8 @@ public sealed class LoadProjectCommand(ProjectResponse project)
     private sealed record ProjectPayload(
         [property: JsonPropertyName("id")] string Id,
         [property: JsonPropertyName("name")] string Name,
-        [property: JsonPropertyName("panel_containers")] IReadOnlyList<ContainerPayload> PanelContainers);
+        [property: JsonPropertyName("panel_containers")] IReadOnlyList<ContainerPayload> PanelContainers,
+        [property: JsonPropertyName("drillings")] IReadOnlyList<Drilling> Drillings);
 
     private sealed record ContainerPayload(
         [property: JsonPropertyName("id")] string Id,
