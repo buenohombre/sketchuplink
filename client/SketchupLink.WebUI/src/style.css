@@ -1415,10 +1415,31 @@ h2 {
   outline-offset: -2px;
 }
 
-.drilling-selecting {
-  font-size: 11px;
-  font-weight: 500;
-  color: #8db9f5;
+.sync-bolt-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  flex: 0 0 16px;
+  color: #facc15;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+
+.sync-bolt-icon.active {
+  opacity: 1;
+  animation: bolt-pulse 0.7s ease-in-out infinite;
+}
+
+@keyframes bolt-pulse {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
 
 .drilling-expand-btn {
@@ -1509,11 +1530,44 @@ h2 {
   padding: 3px 6px;
   border-bottom: 1px solid #202937;
   text-align: left;
+  white-space: nowrap;
+}
+
+.holes-table .hole-sync-col {
+  width: 22px;
+  min-width: 22px;
+  max-width: 22px;
+  padding: 3px 2px;
+  text-align: center;
+}
+
+.holes-table .hole-del-col {
+  width: 30px;
+  text-align: right;
 }
 
 .holes-table th {
   color: #8993a2;
   font-weight: 600;
+}
+
+.holes-table tbody tr.hole-row {
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.holes-table tbody tr.hole-row:hover {
+  background: rgb(141 185 245 / 12%);
+}
+
+.holes-table tbody tr.hole-row.current {
+  background: rgb(56 102 168 / 45%);
+  box-shadow: inset 3px 0 0 #8db9f5;
+}
+
+.holes-table tbody tr.hole-row:focus-visible {
+  outline: 2px solid #8db9f5;
+  outline-offset: -2px;
 }
 
 .holes-footer {

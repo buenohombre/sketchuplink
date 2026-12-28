@@ -106,6 +106,17 @@ module SketchupLink
       end
     end
 
+    # Finds the SketchUp child markup group representing a single hole inside a Drilling.
+    def hole_group(drilling_id, hole_index, model = Sketchup.active_model)
+      d_group = drilling_group(drilling_id, model)
+      return nil unless d_group
+
+      target_index = hole_index.to_i
+      d_group.entities.grep(Sketchup::Group).find do |child|
+        child.valid? && child.get_attribute(DICT_NAME, 'hole_index') == target_index
+      end
+    end
+
     # Returns [u_max_mm, v_max_mm, max_depth_mm] for the numbered face (1..6).
     def face_dimensions_mm(face_number)
       case face_number.to_i
@@ -539,21 +550,26 @@ module SketchupLink
           end
         end
 
-        drilling.holes.each do |hole|
+        drilling.holes.each_with_index do |hole, hole_index|
+          hole_grp = m_entities.add_group
+          hole_grp.name = "Отверстие ##{hole_index + 1} Ø#{hole[:diameter_mm]} (#{hole[:u_mm]}, #{hole[:v_mm]})"
+          hole_grp.set_attribute(DICT_NAME, 'markup', true)
+          hole_grp.set_attribute(DICT_NAME, 'drilling_id', drilling.id)
+          hole_grp.set_attribute(DICT_NAME, 'hole_index', hole_index)
+          hole_grp.set_attribute(DICT_NAME, 'hole_id', "#{drilling.id}:hole:#{hole_index}")
+          h_entities = hole_grp.entities
+
           center = face_point_3d(face, hole[:u_mm], hole[:v_mm], offset_mm)
-          m_entities.add_cpoint(center)
+          h_entities.add_cpoint(center)
 
           cross = [2.5, hole[:diameter_mm] * 0.35].min.mm
           du = u_vec.clone
           du.length = cross
           dv = v_vec.clone
           dv.length = cross
-          m_entities.add_line(center.offset(du), center.offset(du.reverse))
-          m_entities.add_line(center.offset(dv), center.offset(dv.reverse))
-
-          unless drilling.applied
-            m_entities.add_circle(center, normal, (hole[:diameter_mm] / 2.0).mm, 24)
-          end
+          h_entities.add_line(center.offset(du), center.offset(du.reverse))
+          h_entities.add_line(center.offset(dv), center.offset(dv.reverse))
+          h_entities.add_circle(center, normal, (hole[:diameter_mm] / 2.0).mm, 24)
         end
 
         markup.erase! if m_entities.length == 0

@@ -33,6 +33,7 @@ module SketchupLink
 
         panel_group = panel.entity(model)
         selected_drilling_id = nil
+        selected_hole_index = nil
         was_editing_panel = model.respond_to?(:active_path) && model.active_path&.include?(panel_group)
         if was_editing_panel
           model.selection.each do |entity|
@@ -41,6 +42,7 @@ module SketchupLink
             did = entity.get_attribute(DICT_NAME, 'drilling_id')
             if did
               selected_drilling_id = did
+              selected_hole_index = entity.get_attribute(DICT_NAME, 'hole_index')
               break
             end
           end
@@ -59,14 +61,19 @@ module SketchupLink
           raise
         end
 
-        if was_editing_panel && selected_drilling_id
-          rebuilt_group = panel.drilling_group(selected_drilling_id, model)
-          if rebuilt_group && model.respond_to?(:active_path=)
-            ancestor_groups = panel.ancestors.map { |c| c.entity(model) }
-            if ancestor_groups.none?(&:nil?)
+        if was_editing_panel && selected_drilling_id && model.respond_to?(:active_path=)
+          rebuilt_drilling = panel.drilling_group(selected_drilling_id, model)
+          ancestor_groups = panel.ancestors.map { |c| c.entity(model) }
+          if rebuilt_drilling && ancestor_groups.none?(&:nil?)
+            rebuilt_hole = selected_hole_index ? panel.hole_group(selected_drilling_id, selected_hole_index, model) : nil
+            if rebuilt_hole
+              model.active_path = ancestor_groups + [panel.entity(model), rebuilt_drilling]
+              model.selection.clear
+              model.selection.add(rebuilt_hole)
+            else
               model.active_path = ancestor_groups + [panel.entity(model)]
               model.selection.clear
-              model.selection.add(rebuilt_group)
+              model.selection.add(rebuilt_drilling)
             end
           end
         end

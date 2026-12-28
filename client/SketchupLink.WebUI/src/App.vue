@@ -301,6 +301,7 @@ const CONTAINERS_COLLAPSED_KEY = 'sketchupLink.containersCollapsed'
 const containersCollapsed = ref(localStorage.getItem(CONTAINERS_COLLAPSED_KEY) === '1')
 const expanded = reactive({})
 const panelExpanded = reactive({})
+const openDrillingHoles = reactive({})
 const hiddenObjects = reactive({})
 const selectedObjectId = ref('')
 const selecting = ref('')
@@ -646,6 +647,7 @@ provide('containerTree', reactive({
   selecting,
   expanded,
   panelExpanded,
+  openDrillingHoles,
   hiddenObjects,
   togglingVisibility,
   childFormFor,
@@ -748,20 +750,24 @@ async function applySketchupSelection(selection) {
     await loadSelectedProject().catch(() => null)
   }
 
-  const drillingMatch = selectedProject.value?.drillings?.find((item) => item.id === objectId)
+  const holeMatch = /^(.+):hole:(\d+)$/.exec(objectId)
+  const targetDrillingId = holeMatch ? holeMatch[1] : objectId
+  const drillingMatch = selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
   const lookupId = drillingMatch ? drillingMatch.panel_id : objectId
 
   let ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, lookupId)
   if (!ancestors && selectedId.value) {
     await loadSelectedProject().catch(() => null)
-    const reloadedDrilling = selectedProject.value?.drillings?.find((item) => item.id === objectId)
+    const reloadedDrilling = selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
     const targetPanelId = reloadedDrilling ? reloadedDrilling.panel_id : objectId
     ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, targetPanelId)
     if (reloadedDrilling) {
       panelExpanded[reloadedDrilling.panel_id] = true
+      if (holeMatch) openDrillingHoles[reloadedDrilling.id] = true
     }
   } else if (drillingMatch) {
     panelExpanded[drillingMatch.panel_id] = true
+    if (holeMatch) openDrillingHoles[drillingMatch.id] = true
   }
 
   if (ancestors) {

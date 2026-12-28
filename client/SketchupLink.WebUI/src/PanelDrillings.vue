@@ -42,7 +42,8 @@ const anyApplied = computed(() => appliedCount.value > 0)
 const isBusy = computed(() => !!tree.busy || !!tree.panelBusy[props.panel.id])
 
 const showAddForm = ref(false)
-const openHoles = reactive({})
+const openHoles = tree.openDrillingHoles
+const holeSelectionId = (drilling, hIdx) => `${drilling.id}:hole:${hIdx}`
 const addingHoleFor = ref('')
 const newHoleDraft = reactive({ u_mm: 37, v_mm: 9, diameter_mm: 8, depth_mm: 12, kind: 'custom' })
 
@@ -368,6 +369,64 @@ function removeSingleHole(drilling, holeIndex) {
   })
 }
 
+function focusAndSelect(objectId) {
+  const target = document.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`)
+  if (target) {
+    const focusable = target.matches('[tabindex]') ? target : target.querySelector('[tabindex]')
+    focusable?.focus({ preventScroll: false })
+    target.scrollIntoView({ block: 'nearest' })
+  }
+  tree.select(objectId)
+}
+
+function onHoleKeydown(event, drilling, hIdx) {
+  const count = drilling.holes.length
+  if (count === 0) return
+
+  let nextIdx = null
+  if (event.key === 'ArrowDown') nextIdx = Math.min(count - 1, hIdx + 1)
+  else if (event.key === 'ArrowUp') nextIdx = Math.max(0, hIdx - 1)
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = count - 1
+  else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    event.stopPropagation()
+    tree.select(holeSelectionId(drilling, hIdx))
+    return
+  }
+
+  if (nextIdx === null) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (nextIdx !== hIdx) {
+    focusAndSelect(holeSelectionId(drilling, nextIdx))
+  }
+}
+
+function onDrillingKeydown(event, dIdx) {
+  const list = drillings.value
+  if (list.length === 0) return
+
+  let nextIdx = null
+  if (event.key === 'ArrowDown') nextIdx = Math.min(list.length - 1, dIdx + 1)
+  else if (event.key === 'ArrowUp') nextIdx = Math.max(0, dIdx - 1)
+  else if (event.key === 'Home') nextIdx = 0
+  else if (event.key === 'End') nextIdx = list.length - 1
+  else if (event.key === 'Enter' || event.key === ' ') {
+    event.preventDefault()
+    event.stopPropagation()
+    tree.select(list[dIdx].id)
+    return
+  }
+
+  if (nextIdx === null) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (nextIdx !== dIdx) {
+    focusAndSelect(list[nextIdx].id)
+  }
+}
+
 const holeKindLabel = (kind) => {
   switch (kind) {
     case 'rastex_cam': return 'Rastex чашка'
@@ -611,7 +670,7 @@ const holeKindLabel = (kind) => {
 
     <ul v-if="drillings.length" class="drilling-list">
       <li
-        v-for="drilling in drillings"
+        v-for="(drilling, dIdx) in drillings"
         :key="drilling.id"
         :data-object-id="drilling.id"
         class="drilling-item"
@@ -622,7 +681,7 @@ const holeKindLabel = (kind) => {
           tabindex="0"
           title="Выбрать присадку в SketchUp"
           @click="tree.select(drilling.id)"
-          @keydown.enter.prevent="tree.select(drilling.id)"
+          @keydown="onDrillingKeydown($event, dIdx)"
         >
           <button
             class="icon-button drilling-expand-btn"
@@ -642,7 +701,16 @@ const holeKindLabel = (kind) => {
               <span class="drilling-status" :class="drilling.applied ? 'is-applied' : 'is-markup'">
                 {{ drilling.applied ? 'Применено' : 'Разметка' }}
               </span>
-              <span v-if="tree.selecting === drilling.id" class="drilling-selecting">· выбор в SketchUp…</span>
+              <span
+                class="sync-bolt-icon"
+                :class="{ active: tree.selecting === drilling.id }"
+                title="Синхронизация выбора с SketchUp"
+                aria-hidden="true"
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                  <path d="M9.5 1.5 3.5 9h4.2L6.5 14.5 12.5 7H8.3l1.2-5.5Z" />
+                </svg>
+              </span>
             </div>
             <div class="drilling-item-meta">
               Линия ({{ tree.formatNumber(drilling.line.start_u_mm) }}, {{ tree.formatNumber(drilling.line.start_v_mm) }})
@@ -678,30 +746,53 @@ const holeKindLabel = (kind) => {
           <table class="holes-table">
             <thead>
               <tr>
+                <th class="hole-sync-col" aria-label="Синхронизация"></th>
                 <th>#</th>
                 <th>U, мм</th>
                 <th>V, мм</th>
                 <th>Ø, мм</th>
                 <th>Глуб., мм</th>
                 <th>Тип</th>
-                <th></th>
+                <th class="hole-del-col"></th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="(hole, hIdx) in drilling.holes" :key="hIdx">
+              <tr
+                v-for="(hole, hIdx) in drilling.holes"
+                :key="hIdx"
+                :data-object-id="holeSelectionId(drilling, hIdx)"
+                class="hole-row"
+                :class="{ current: tree.selectedObjectId === holeSelectionId(drilling, hIdx) }"
+                tabindex="0"
+                title="Выбрать отверстие в SketchUp"
+                @click.stop="tree.select(holeSelectionId(drilling, hIdx))"
+                @keydown="onHoleKeydown($event, drilling, hIdx)"
+              >
+                <td class="hole-sync-col">
+                  <span
+                    class="sync-bolt-icon"
+                    :class="{ active: tree.selecting === holeSelectionId(drilling, hIdx) }"
+                    title="Синхронизация выбора с SketchUp"
+                    aria-hidden="true"
+                  >
+                    <svg viewBox="0 0 16 16" width="13" height="13" fill="currentColor">
+                      <path d="M9.5 1.5 3.5 9h4.2L6.5 14.5 12.5 7H8.3l1.2-5.5Z" />
+                    </svg>
+                  </span>
+                </td>
                 <td>{{ hIdx + 1 }}</td>
                 <td class="numeric">{{ tree.formatNumber(hole.u_mm) }}</td>
                 <td class="numeric">{{ tree.formatNumber(hole.v_mm) }}</td>
                 <td class="numeric">Ø{{ tree.formatNumber(hole.diameter_mm) }}</td>
                 <td class="numeric">{{ tree.formatNumber(hole.depth_mm) }}</td>
                 <td>{{ holeKindLabel(hole.kind) }}</td>
-                <td>
+                <td class="hole-del-col">
                   <button
                     class="edge-batch-btn edge-batch-clear"
                     type="button"
                     :disabled="isBusy"
                     title="Удалить отверстие"
-                    @click="removeSingleHole(drilling, hIdx)"
+                    @click.stop="removeSingleHole(drilling, hIdx)"
                   >
                     ×
                   </button>

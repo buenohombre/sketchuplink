@@ -43,7 +43,11 @@ module SketchupLink
 
       def payload_for(model)
         selected = selected_object(model)
-        if selected.is_a?(Drilling)
+        if selected.is_a?(Hash) && selected[:hole_id]
+          drilling = selected[:drilling]
+          owner = drilling&.panel
+          { object_id: selected[:hole_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
+        elsif selected.is_a?(Drilling)
           owner = selected.panel
           { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
         elsif selected
@@ -61,15 +65,8 @@ module SketchupLink
         selection.each do |entity|
           next unless entity.is_a?(Sketchup::Group) && entity.valid?
 
-          drilling_id = entity.get_attribute(DICT_NAME, 'drilling_id')
-          if drilling_id
-            drilling = registry.find_drilling(drilling_id)
-            return drilling if drilling
-          end
-
-          id = entity.get_attribute(DICT_NAME, 'id')
-          object = registry.find(id) if id
-          return object if object
+          resolved = resolve_entity(entity, registry)
+          return resolved if resolved
         end
 
         active_path = model.respond_to?(:active_path) ? model.active_path : nil
@@ -77,13 +74,27 @@ module SketchupLink
           active_path.reverse_each do |entity|
             next unless entity.is_a?(Sketchup::Group) && entity.valid?
 
-            id = entity.get_attribute(DICT_NAME, 'id')
-            object = registry.find(id) if id
-            return object if object
+            resolved = resolve_entity(entity, registry)
+            return resolved if resolved
           end
         end
 
         nil
+      end
+
+      def resolve_entity(entity, registry)
+        hole_id = entity.get_attribute(DICT_NAME, 'hole_id')
+        drilling_id = entity.get_attribute(DICT_NAME, 'drilling_id')
+        if hole_id && drilling_id
+          drilling = registry.find_drilling(drilling_id)
+          return { hole_id: hole_id, drilling: drilling } if drilling
+        elsif drilling_id
+          drilling = registry.find_drilling(drilling_id)
+          return drilling if drilling
+        end
+
+        id = entity.get_attribute(DICT_NAME, 'id')
+        registry.find(id) if id
       end
 
       # ---- worker thread -------------------------------------------------------------
