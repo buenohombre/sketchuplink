@@ -3,7 +3,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
-namespace SketchupLink.Client.Data
+namespace SketchupLink.Client.Data.Migrations
 {
     /// <inheritdoc />
     public partial class Initial : Migration
@@ -65,10 +65,7 @@ namespace SketchupLink.Client.Data
                     width_mm = table.Column<double>(type: "double precision", nullable: false),
                     height_mm = table.Column<double>(type: "double precision", nullable: false),
                     thickness_mm = table.Column<double>(type: "double precision", nullable: false),
-                    edge_front_mm = table.Column<double>(type: "double precision", nullable: true),
-                    edge_back_mm = table.Column<double>(type: "double precision", nullable: true),
-                    edge_left_mm = table.Column<double>(type: "double precision", nullable: true),
-                    edge_right_mm = table.Column<double>(type: "double precision", nullable: true),
+                    faces_json = table.Column<string>(type: "jsonb", nullable: false),
                     x_mm = table.Column<double>(type: "double precision", nullable: false),
                     y_mm = table.Column<double>(type: "double precision", nullable: false),
                     z_mm = table.Column<double>(type: "double precision", nullable: false),

@@ -52,10 +52,7 @@ public sealed record SketchupChange(
     double? WidthMm = null,
     double? HeightMm = null,
     double? ThicknessMm = null,
-    double? EdgeFrontMm = null,
-    double? EdgeBackMm = null,
-    double? EdgeLeftMm = null,
-    double? EdgeRightMm = null,
+    IReadOnlyList<PanelFace>? Faces = null,
     double? XMm = null,
     double? YMm = null,
     double? ZMm = null)

@@ -121,11 +121,11 @@ public sealed class ProjectService(
             cancellationToken);
     }
 
-    public Task<ProjectResponse> UpdatePanelEdgesAsync(
+    public Task<ProjectResponse> UpdatePanelFacesAsync(
         string projectId,
         string containerId,
         string panelId,
-        UpdatePanelEdgesRequest request,
+        UpdatePanelFacesRequest request,
         CancellationToken cancellationToken) =>
         WithWriteLockAsync(async () =>
         {
@@ -135,16 +135,12 @@ public sealed class ProjectService(
             var panel = container.Panels.FirstOrDefault(item => item.Id == panelId)
                 ?? throw new PanelNotFoundException(projectId, containerId, panelId);
 
-            var front = NormalizeEdge(request.EdgeFrontMm, "edge_front_mm");
-            var back = NormalizeEdge(request.EdgeBackMm, "edge_back_mm");
-            var left = NormalizeEdge(request.EdgeLeftMm, "edge_left_mm");
-            var right = NormalizeEdge(request.EdgeRightMm, "edge_right_mm");
-            ValidatePanelEdges(panel.Id, panel.WidthMm, panel.HeightMm, front, back, left, right);
+            var updatedFaces = PanelFaces.ApplyEdgeUpdates(panel.Faces, request.Faces);
+            PanelFaces.ValidateEdges(panel.Id, panel.WidthMm, panel.HeightMm, updatedFaces);
 
             try
             {
-                await sketchupBridgeClient.UpdatePanelEdgesAsync(
-                    panelId, front, back, left, right, cancellationToken);
+                await sketchupBridgeClient.UpdatePanelFacesAsync(panelId, updatedFaces, cancellationToken);
             }
             catch (SketchupBridgeUnavailableException)
             {
@@ -155,8 +151,7 @@ public sealed class ProjectService(
                 // The panel is not currently loaded in the active SketchUp model.
             }
 
-            await repository.UpdatePanelEdgesAsync(
-                projectId, containerId, panelId, front, back, left, right, cancellationToken);
+            await repository.UpdatePanelFacesAsync(projectId, containerId, panelId, updatedFaces, cancellationToken);
             await RefreshAsync([projectId], cancellationToken);
             return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
         }, cancellationToken);
@@ -274,7 +269,10 @@ public sealed class ProjectService(
 
             await RefreshAsync([projectId], cancellationToken);
             var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
-            await TrySyncPanelDrillingsToSketchupAsync(updatedProject, found.Panel.Id, cancellationToken);
+            if (request.SyncSketchup != false)
+            {
+                await TrySyncPanelDrillingsToSketchupAsync(updatedProject, found.Panel.Id, cancellationToken);
+            }
             return new CreateDrillingResult(updatedProject, created);
         }, cancellationToken);
 
@@ -756,15 +754,13 @@ public sealed class ProjectService(
                     {
                         throw new ArgumentException($"Panel {change.Id}: sizes must be positive and coordinates finite.");
                     }
-                    ValidatePanelEdges(
+                    var normalizedChangeFaces = PanelFaces.NormalizeFaces(change.Faces);
+                    PanelFaces.ValidateEdges(
                         change.Id,
                         change.WidthMm!.Value,
                         change.HeightMm!.Value,
-                        NormalizeEdge(change.EdgeFrontMm, "edge_front_mm"),
-                        NormalizeEdge(change.EdgeBackMm, "edge_back_mm"),
-                        NormalizeEdge(change.EdgeLeftMm, "edge_left_mm"),
-                        NormalizeEdge(change.EdgeRightMm, "edge_right_mm"));
-                    panels.Add(change);
+                        normalizedChangeFaces);
+                    panels.Add(change with { Faces = normalizedChangeFaces });
                     break;
 
                 case SketchupChange.DeletedType:
@@ -904,6 +900,7 @@ public sealed class ProjectService(
             }
 
             var panels = container.Panels ?? [];
+            var normalizedPanels = new List<Panel>(panels.Count);
             foreach (var panel in panels)
             {
                 if (panel is null)
@@ -918,17 +915,12 @@ public sealed class ProjectService(
                 {
                     throw new ArgumentException($"Panel {panel.Id}: sizes must be positive and coordinates finite.");
                 }
-                ValidatePanelEdges(
-                    panel.Id,
-                    panel.WidthMm,
-                    panel.HeightMm,
-                    NormalizeEdge(panel.EdgeFrontMm, "edge_front_mm"),
-                    NormalizeEdge(panel.EdgeBackMm, "edge_back_mm"),
-                    NormalizeEdge(panel.EdgeLeftMm, "edge_left_mm"),
-                    NormalizeEdge(panel.EdgeRightMm, "edge_right_mm"));
+                var normalizedFaces = PanelFaces.NormalizeFaces(panel.Faces);
+                PanelFaces.ValidateEdges(panel.Id, panel.WidthMm, panel.HeightMm, normalizedFaces);
+                normalizedPanels.Add(panel with { Faces = normalizedFaces });
             }
 
-            panelCount += panels.Count;
+            panelCount += normalizedPanels.Count;
             if (panelCount > MaxPanels)
             {
                 throw new ArgumentException($"A project cannot contain more than {MaxPanels} panels.");
@@ -940,46 +932,11 @@ public sealed class ProjectService(
             var children = (container.Containers ?? [])
                 .Select(child => NormalizeContainer(child, depth + 1))
                 .ToList();
-            return container with { Name = name, Panels = panels, Containers = children };
+            return container with { Name = name, Panels = normalizedPanels, Containers = children };
         }
     }
 
     private static bool IsPositive(double value) => double.IsFinite(value) && value > 0;
-
-    private static double? NormalizeEdge(double? value, string name)
-    {
-        if (value is null)
-        {
-            return null;
-        }
-        if (!double.IsFinite(value.Value) || value.Value < MinEdgeThicknessMm || value.Value > MaxEdgeThicknessMm)
-        {
-            throw new ArgumentException(
-                $"{name} must be between {MinEdgeThicknessMm} and {MaxEdgeThicknessMm} mm.");
-        }
-        return Math.Round(value.Value, 2);
-    }
-
-    private static void ValidatePanelEdges(
-        string panelId,
-        double widthMm,
-        double heightMm,
-        double? front,
-        double? back,
-        double? left,
-        double? right)
-    {
-        if ((left ?? 0) + (right ?? 0) >= widthMm)
-        {
-            throw new ArgumentException(
-                $"Panel {panelId}: combined left and right edge banding must be smaller than width_mm.");
-        }
-        if ((front ?? 0) + (back ?? 0) >= heightMm)
-        {
-            throw new ArgumentException(
-                $"Panel {panelId}: combined front and back edge banding must be smaller than height_mm.");
-        }
-    }
 
     private static void ValidateId(string? id, HashSet<string> ids, string type)
     {

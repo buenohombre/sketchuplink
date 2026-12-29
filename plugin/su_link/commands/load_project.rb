@@ -48,6 +48,9 @@ module SketchupLink
         registry = SketchupLink.object_registry
         created = []
 
+        entities_to_replace = ids.map { |id| registry.find(id)&.entity(model) }.compact
+        EditContext.exit_if_inside(model, entities_to_replace)
+
         model.start_operation("Load project #{project['name']}", true)
         begin
           ProjectSync.activate(model, project['id'], project['name'])
@@ -95,10 +98,7 @@ module SketchupLink
             width_mm: item['width_mm'],
             height_mm: item['height_mm'],
             thickness_mm: item['thickness_mm'],
-            edge_front_mm: item['edge_front_mm'],
-            edge_back_mm: item['edge_back_mm'],
-            edge_left_mm: item['edge_left_mm'],
-            edge_right_mm: item['edge_right_mm'],
+            faces: item['faces'],
             container_id: container.id,
             create_geometry: false
           )
@@ -146,8 +146,15 @@ module SketchupLink
             ids << panel['id']
             %w[width_mm height_mm thickness_mm].each { |name| validate_positive_number!(panel[name], name) }
             %w[x_mm y_mm z_mm].each { |name| validate_number!(panel.fetch(name, 0), name) }
-            Panel::EDGE_PROPERTIES.each do |name|
-              validate_positive_number!(panel[name], name) unless panel[name].nil?
+            if panel['faces']
+              raise ArgumentError, "#{panel['id']}: faces must be a JSON array." unless panel['faces'].is_a?(Array)
+
+              panel['faces'].each do |face|
+                raise ArgumentError, "#{panel['id']}: each face must be a JSON object." unless face.is_a?(Hash)
+
+                PanelFace.definition(face['number'])
+                validate_positive_number!(face['edge_mm'], "faces[#{face['number']}].edge_mm") unless face['edge_mm'].nil?
+              end
             end
             validate_transformation!(panel['transformation'], panel['id'])
           end

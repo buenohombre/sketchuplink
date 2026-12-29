@@ -70,15 +70,12 @@ public interface IProjectRepository
         string containerId,
         CancellationToken cancellationToken);
 
-    /// <summary>Updates edge banding thicknesses (mm, null = no edge banding) of a panel.</summary>
-    Task UpdatePanelEdgesAsync(
+    /// <summary>Updates the serialized 6-face array (including edge banding on faces 1..4) of a panel.</summary>
+    Task UpdatePanelFacesAsync(
         string projectId,
         string containerId,
         string panelId,
-        double? edgeFrontMm,
-        double? edgeBackMm,
-        double? edgeLeftMm,
-        double? edgeRightMm,
+        IReadOnlyList<PanelFace> faces,
         CancellationToken cancellationToken);
 
     /// <summary>Updates the coordinates and transformation of a panel after rotating or moving it in SketchUp.</summary>

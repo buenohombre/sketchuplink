@@ -378,16 +378,30 @@ function renameContainer(container) {
   })
 }
 
+const DEFAULT_PANEL_FACES = [
+  { number: 1, code: 'Ш1', label: 'Торец Ш1 (-Y)', kind: 'edge', edge_mm: null },
+  { number: 2, code: 'Ш2', label: 'Торец Ш2 (+Y)', kind: 'edge', edge_mm: null },
+  { number: 3, code: 'В1', label: 'Торец В1 (-X)', kind: 'edge', edge_mm: null },
+  { number: 4, code: 'В2', label: 'Торец В2 (+X)', kind: 'edge', edge_mm: null },
+  { number: 5, code: 'Верх', label: 'Верхняя пласть (+Z)', kind: 'face', edge_mm: null },
+  { number: 6, code: 'Низ', label: 'Нижняя пласть (-Z)', kind: 'face', edge_mm: null },
+]
+
+const panelFaces = (panel) => (panel?.faces?.length === 6 ? panel.faces : DEFAULT_PANEL_FACES)
+const panelEdgeFaces = (panel) => panelFaces(panel).filter((face) => face.kind === 'edge')
+const panelFaceEdge = (panel, faceNumber) =>
+  panelFaces(panel).find((face) => face.number === faceNumber)?.edge_mm ?? null
+
 const formatNumber = (value) => Number(value.toFixed(1)).toLocaleString('ru-RU')
 const formatEdge = (value) => Number(Number(value).toFixed(2)).toLocaleString('ru-RU')
 const formatSize = (panel) =>
   `${formatNumber(panel.width_mm)} × ${formatNumber(panel.height_mm)} × ${formatNumber(panel.thickness_mm)}`
 const formatCutSize = (panel) => {
-  const leftRight = (panel.edge_left_mm ?? 0) + (panel.edge_right_mm ?? 0)
-  const frontBack = (panel.edge_front_mm ?? 0) + (panel.edge_back_mm ?? 0)
-  if (leftRight <= 0 && frontBack <= 0) return ''
-  const cutW = panel.width_mm - leftRight
-  const cutH = panel.height_mm - frontBack
+  const h1H2 = (panelFaceEdge(panel, 3) ?? 0) + (panelFaceEdge(panel, 4) ?? 0)
+  const w1W2 = (panelFaceEdge(panel, 1) ?? 0) + (panelFaceEdge(panel, 2) ?? 0)
+  if (h1H2 <= 0 && w1W2 <= 0) return ''
+  const cutW = panel.width_mm - h1H2
+  const cutH = panel.height_mm - w1W2
   return `${formatNumber(cutW)} × ${formatNumber(cutH)}`
 }
 const edgeTier = (thickness) => {
@@ -412,42 +426,48 @@ async function runPanelAction(panelId, task) {
   }
 }
 
-function applyProjectUpdate(project, panelId) {
+function isSelectionWithinPanel(project, objectId, panelId) {
+  if (!objectId || !panelId) return false
+  if (objectId === panelId) return true
+  const holeMatch = /^(.+):hole:(\d+)$/.exec(objectId)
+  const drillingId = holeMatch ? holeMatch[1] : objectId
+  const drilling = project?.drillings?.find((item) => item.id === drillingId)
+  if (!drilling || drilling.panel_id !== panelId) return false
+  if (holeMatch) {
+    const holeIndex = Number(holeMatch[2])
+    return holeIndex >= 0 && holeIndex < (drilling.holes?.length ?? 0)
+  }
+  return true
+}
+
+function applyProjectUpdate(project, fallbackObjectId, preservePanelId = null) {
   selectedProject.value = project
-  selectedObjectId.value = panelId
+  if (!preservePanelId || !isSelectionWithinPanel(project, selectedObjectId.value, preservePanelId)) {
+    selectedObjectId.value = fallbackObjectId
+  }
   const summary = projects.value.find((item) => item.id === project.id)
   if (summary) summary.updated_at = project.updated_at
 }
 
-function updatePanelEdges(container, panel, edges) {
+function updatePanelFaces(container, panel, faceUpdates) {
   return runPanelAction(panel.id, async () => {
     const project = await postJson(
-      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/edges`,
-      {
-        edge_front_mm: edges.edge_front_mm ?? null,
-        edge_back_mm: edges.edge_back_mm ?? null,
-        edge_left_mm: edges.edge_left_mm ?? null,
-        edge_right_mm: edges.edge_right_mm ?? null,
-      },
+      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/faces`,
+      { faces: faceUpdates },
     )
-    applyProjectUpdate(project, panel.id)
+    applyProjectUpdate(project, panel.id, panel.id)
   })
 }
 
-function togglePanelEdge(container, panel, sideKey) {
-  const current = panel[sideKey]
+function togglePanelFaceEdge(container, panel, faceNumber) {
+  const current = panelFaceEdge(panel, faceNumber)
   if (current == null && !isValidEdgeThickness(edgeThicknessMm.value)) {
     error.value = 'Укажите толщину кромки от 0,1 до 50 мм.'
     return
   }
-  const nextEdges = {
-    edge_front_mm: panel.edge_front_mm ?? null,
-    edge_back_mm: panel.edge_back_mm ?? null,
-    edge_left_mm: panel.edge_left_mm ?? null,
-    edge_right_mm: panel.edge_right_mm ?? null,
-    [sideKey]: current == null ? Number(edgeThicknessMm.value) : null,
-  }
-  return updatePanelEdges(container, panel, nextEdges)
+  return updatePanelFaces(container, panel, [
+    { number: faceNumber, edge_mm: current == null ? Number(edgeThicknessMm.value) : null },
+  ])
 }
 
 function addAllPanelEdges(container, panel) {
@@ -456,21 +476,19 @@ function addAllPanelEdges(container, panel) {
     return
   }
   const thickness = Number(edgeThicknessMm.value)
-  return updatePanelEdges(container, panel, {
-    edge_front_mm: thickness,
-    edge_back_mm: thickness,
-    edge_left_mm: thickness,
-    edge_right_mm: thickness,
-  })
+  return updatePanelFaces(
+    container,
+    panel,
+    panelEdgeFaces(panel).map((face) => ({ number: face.number, edge_mm: thickness })),
+  )
 }
 
 function clearPanelEdges(container, panel) {
-  return updatePanelEdges(container, panel, {
-    edge_front_mm: null,
-    edge_back_mm: null,
-    edge_left_mm: null,
-    edge_right_mm: null,
-  })
+  return updatePanelFaces(
+    container,
+    panel,
+    panelEdgeFaces(panel).map((face) => ({ number: face.number, edge_mm: null })),
+  )
 }
 
 function rotatePanel(container, panel, axis, angleDeg = 90) {
@@ -479,7 +497,7 @@ function rotatePanel(container, panel, axis, angleDeg = 90) {
       `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/rotate`,
       { axis, angle_deg: angleDeg },
     )
-    applyProjectUpdate(project, panel.id)
+    applyProjectUpdate(project, panel.id, panel.id)
   })
 }
 
@@ -487,7 +505,7 @@ async function createDrilling(panel, payload) {
   let succeeded = false
   await runPanelAction(panel.id, async () => {
     const result = await postJson(`${projectUrl()}/drillings`, payload)
-    applyProjectUpdate(result.project, panel.id)
+    applyProjectUpdate(result.project, panel.id, panel.id)
     panelExpanded[panel.id] = true
     succeeded = true
   })
@@ -505,7 +523,7 @@ async function updateDrilling(drilling, payload) {
         body: JSON.stringify(payload),
       },
     )
-    applyProjectUpdate(project, drilling.id)
+    applyProjectUpdate(project, drilling.id, drilling.panel_id)
     succeeded = true
   })
   return succeeded
@@ -517,7 +535,7 @@ function applyDrilling(drilling, applied) {
       `${projectUrl()}/drillings/${encodeURIComponent(drilling.id)}/apply`,
       { applied },
     )
-    applyProjectUpdate(project, drilling.id)
+    applyProjectUpdate(project, drilling.id, drilling.panel_id)
   })
 }
 
@@ -527,7 +545,7 @@ function applyPanelDrillings(panel, applied) {
       `${projectUrl()}/panels/${encodeURIComponent(panel.id)}/drillings/apply`,
       { applied },
     )
-    applyProjectUpdate(project, panel.id)
+    applyProjectUpdate(project, panel.id, panel.id)
   })
 }
 
@@ -537,7 +555,7 @@ function deleteDrilling(drilling) {
       `${projectUrl()}/drillings/${encodeURIComponent(drilling.id)}`,
       { method: 'DELETE' },
     )
-    applyProjectUpdate(project, drilling.panel_id)
+    applyProjectUpdate(project, drilling.panel_id, drilling.panel_id)
   })
 }
 
@@ -672,7 +690,10 @@ provide('containerTree', reactive({
   renameContainer,
   deleteContainer,
   copy: copyContainer,
-  togglePanelEdge,
+  panelFaces,
+  panelEdgeFaces,
+  panelFaceEdge,
+  togglePanelFaceEdge,
   addAllPanelEdges,
   clearPanelEdges,
   rotatePanel,

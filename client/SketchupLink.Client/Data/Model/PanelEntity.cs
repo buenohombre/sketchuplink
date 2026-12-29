@@ -16,11 +16,8 @@ public sealed class PanelEntity
     public double HeightMm { get; set; }
     public double ThicknessMm { get; set; }
 
-    /// <summary>Edge banding thickness in millimetres on each of the 4 sides (null = no edge banding).</summary>
-    public double? EdgeFrontMm { get; set; }
-    public double? EdgeBackMm { get; set; }
-    public double? EdgeLeftMm { get; set; }
-    public double? EdgeRightMm { get; set; }
+    /// <summary>Serialized JSON array of the 6 numbered faces (1..6) including edge banding on faces 1..4.</summary>
+    public string FacesJson { get; set; } = PanelFaces.DefaultJson;
 
     /// <summary>Origin relative to the PanelContainer group, for display; the placement is <see cref="Transformation"/>.</summary>
     public double XMm { get; set; }

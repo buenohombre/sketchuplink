@@ -97,17 +97,17 @@ public static class ProjectEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
-        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/edges", async Task<Ok<ProjectResponse>> (
+        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/faces", async Task<Ok<ProjectResponse>> (
             string id,
             string containerId,
             string panelId,
-            UpdatePanelEdgesRequest request,
+            UpdatePanelFacesRequest request,
             IProjectService service,
             CancellationToken cancellationToken) =>
-            TypedResults.Ok(await service.UpdatePanelEdgesAsync(id, containerId, panelId, request, cancellationToken)))
-        .WithName("UpdatePanelEdges")
-        .WithSummary("Update edge banding thicknesses (mm) on the 4 sides of a panel")
-        .WithDescription("Updates the panel's edge banding in PostgreSQL and, if loaded, rebuilds its visual edge bands in SketchUp.")
+            TypedResults.Ok(await service.UpdatePanelFacesAsync(id, containerId, panelId, request, cancellationToken)))
+        .WithName("UpdatePanelFaces")
+        .WithSummary("Update edge banding on numbered panel faces (1: Ш1, 2: Ш2, 3: В1, 4: В2)")
+        .WithDescription("Updates the panel's faces (edge banding) in PostgreSQL and, if loaded, rebuilds its visual edge bands in SketchUp.")
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound);
 

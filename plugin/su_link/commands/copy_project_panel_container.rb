@@ -40,6 +40,7 @@ module SketchupLink
           raise
         end
 
+        EditContext.safe_set_active_path(model, copy.ancestors.map { |c| c.entity(model) })
         model.selection.clear
         model.selection.add(copy.entity(model))
         response('copy_project_panel_container', object: ProjectSync.container_snapshot(copy, model))
@@ -70,10 +71,7 @@ module SketchupLink
               width_mm: child.width_mm,
               height_mm: child.height_mm,
               thickness_mm: child.thickness_mm,
-              edge_front_mm: child.edge_front_mm,
-              edge_back_mm: child.edge_back_mm,
-              edge_left_mm: child.edge_left_mm,
-              edge_right_mm: child.edge_right_mm,
+              faces: child.faces.values.map(&:to_h),
               container_id: copy.id,
               create_geometry: false
             )

@@ -69,11 +69,7 @@ module SketchupLink
 
       # Model#active_path= exists since SketchUp 2020.1.
       def set_edit_context(model, path)
-        return unless model.respond_to?(:active_path=)
-        return if path.any?(&:nil?)
-
-        target = path.empty? ? nil : path
-        model.active_path = target unless model.active_path == target
+        EditContext.safe_set_active_path(model, path)
       end
     end
   end

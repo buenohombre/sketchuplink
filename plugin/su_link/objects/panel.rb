@@ -1,4 +1,5 @@
 require_relative 'base_object'
+require_relative 'panel_face'
 
 module SketchupLink
   # Ruby wrapper of a panel (Data Mapper): the SketchUp group with its AttributeDictionary
@@ -11,35 +12,15 @@ module SketchupLink
   class Panel < BaseObject
     POSITION_PROPERTIES = %w[x_mm y_mm z_mm].freeze
     SIZE_PROPERTIES = %w[width_mm height_mm thickness_mm].freeze
-    EDGE_PROPERTIES = %w[edge_front_mm edge_back_mm edge_left_mm edge_right_mm].freeze
-    MIN_EDGE_MM = 0.2
-    MAX_EDGE_MM = 2.0
+    FACES_PROPERTY = 'faces'.freeze
     ROTATION_AXES = {
       'x' => Geom::Vector3d.new(1, 0, 0),
       'y' => Geom::Vector3d.new(0, 1, 0),
       'z' => Geom::Vector3d.new(0, 0, 1)
     }.freeze
 
-    # Canonical numbered faces of a Panel (1..6):
-    #   1..4: edges Ш1 (-Y), Ш2 (+Y), В1 (-X), В2 (+X)
-    #   5..6: flat faces Верх (+Z), Низ (-Z)
-    FACES = {
-      1 => { number: 1, code: 'Ш1', key: 'front', label: 'Торец Ш1 (-Y)', kind: 'edge', normal: [0, -1, 0] },
-      2 => { number: 2, code: 'Ш2', key: 'back', label: 'Торец Ш2 (+Y)', kind: 'edge', normal: [0, 1, 0] },
-      3 => { number: 3, code: 'В1', key: 'left', label: 'Торец В1 (-X)', kind: 'edge', normal: [-1, 0, 0] },
-      4 => { number: 4, code: 'В2', key: 'right', label: 'Торец В2 (+X)', kind: 'edge', normal: [1, 0, 0] },
-      5 => { number: 5, code: 'Верх', key: 'top', label: 'Верхняя пласть (+Z)', kind: 'face', normal: [0, 0, 1] },
-      6 => { number: 6, code: 'Низ', key: 'bottom', label: 'Нижняя пласть (-Z)', kind: 'face', normal: [0, 0, -1] }
-    }.freeze
-
-    def self.face_info(face_number)
-      FACES.fetch(face_number.to_i) do
-        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
-      end
-    end
-
-    attr_accessor :width_mm, :height_mm, :thickness_mm,
-                  :edge_front_mm, :edge_back_mm, :edge_left_mm, :edge_right_mm
+    attr_accessor :width_mm, :height_mm, :thickness_mm
+    attr_reader :faces
 
     # Restores a Ruby object from an existing group without recreating geometry.
     def self.from_entity(group, id:, container_id:)
@@ -47,6 +28,9 @@ module SketchupLink
       height_mm = group.get_attribute(DICT_NAME, 'height_mm')
       thickness_mm = group.get_attribute(DICT_NAME, 'thickness_mm')
       return nil unless width_mm && height_mm && thickness_mm
+
+      raw_faces = group.get_attribute(DICT_NAME, 'faces')
+      parsed_faces = raw_faces.is_a?(String) ? JSON.parse(raw_faces) : nil
 
       panel = new(
         id: id,
@@ -56,10 +40,7 @@ module SketchupLink
         width_mm: width_mm,
         height_mm: height_mm,
         thickness_mm: thickness_mm,
-        edge_front_mm: group.get_attribute(DICT_NAME, 'edge_front_mm'),
-        edge_back_mm: group.get_attribute(DICT_NAME, 'edge_back_mm'),
-        edge_left_mm: group.get_attribute(DICT_NAME, 'edge_left_mm'),
-        edge_right_mm: group.get_attribute(DICT_NAME, 'edge_right_mm'),
+        faces: parsed_faces,
         container_id: container_id,
         create_geometry: false
       )
@@ -69,8 +50,7 @@ module SketchupLink
 
     # The PanelContainer (container_id) must be registered before the panel geometry is created.
     def initialize(id:, x_mm:, y_mm:, z_mm:, width_mm:, height_mm:, thickness_mm:,
-                   edge_front_mm: nil, edge_back_mm: nil, edge_left_mm: nil, edge_right_mm: nil,
-                   container_id: nil, create_geometry: true)
+                   faces: nil, container_id: nil, create_geometry: true)
       super(id: id, container_id: container_id)
       # Used only until the group exists; afterwards the transformation is the position.
       @x_mm = x_mm
@@ -79,16 +59,29 @@ module SketchupLink
       @width_mm = width_mm
       @height_mm = height_mm
       @thickness_mm = thickness_mm
-      @edge_front_mm = normalize_edge(edge_front_mm)
-      @edge_back_mm = normalize_edge(edge_back_mm)
-      @edge_left_mm = normalize_edge(edge_left_mm)
-      @edge_right_mm = normalize_edge(edge_right_mm)
+      @faces = build_faces(faces)
       validate_edges!
       sync_geometry if create_geometry
     end
 
     def object_type
       'Panel'
+    end
+
+    # Returns the PanelFace object for face number 1..6.
+    def face(face_number)
+      @faces.fetch(face_number.to_i) do
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
+    end
+
+    # Returns the 4 edge PanelFace objects (1: Ш1, 2: Ш2, 3: В1, 4: В2).
+    def edge_faces
+      PanelFace::EDGE_NUMBERS.map { |number| @faces[number] }
+    end
+
+    def edge_mm(face_number)
+      face(face_number).edge_mm
     end
 
     # Drillings referencing this panel (stored separately in ObjectRegistry).
@@ -119,46 +112,23 @@ module SketchupLink
 
     # Returns [u_max_mm, v_max_mm, max_depth_mm] for the numbered face (1..6).
     def face_dimensions_mm(face_number)
-      case face_number.to_i
-      when 1, 2 then [@width_mm.to_f, @thickness_mm.to_f, @height_mm.to_f]
-      when 3, 4 then [@height_mm.to_f, @thickness_mm.to_f, @width_mm.to_f]
-      when 5, 6 then [@width_mm.to_f, @height_mm.to_f, @thickness_mm.to_f]
-      else
-        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
-      end
+      face(face_number).dimensions_mm
     end
 
     # Outward unit normal vector of the numbered face (1..6) in panel local coordinates.
     def face_outward_normal(face_number)
-      nx, ny, nz = self.class.face_info(face_number)[:normal]
-      Geom::Vector3d.new(nx, ny, nz)
+      face(face_number).outward_normal
     end
 
     # Unit vectors [u_vec, v_vec] spanning the 2D coordinate system of face_number (1..6).
     def face_axes_3d(face_number)
-      case face_number.to_i
-      when 1, 2 then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 0, 1)]
-      when 3, 4 then [Geom::Vector3d.new(0, 1, 0), Geom::Vector3d.new(0, 0, 1)]
-      when 5, 6 then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 1, 0)]
-      else
-        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
-      end
+      face(face_number).axes_3d
     end
 
     # Maps 2D local coordinates (u_mm, v_mm) on face_number (1..6) to a 3D Point3d in panel
     # local coordinates, optionally offset outward along the face normal by outward_offset_mm.
     def face_point_3d(face_number, u_mm, v_mm, outward_offset_mm = 0.0)
-      off = outward_offset_mm.to_f
-      case face_number.to_i
-      when 1 then Geom::Point3d.new(u_mm.mm, (-off).mm, v_mm.mm)
-      when 2 then Geom::Point3d.new(u_mm.mm, (@height_mm + off).mm, v_mm.mm)
-      when 3 then Geom::Point3d.new((-off).mm, u_mm.mm, v_mm.mm)
-      when 4 then Geom::Point3d.new((@width_mm + off).mm, u_mm.mm, v_mm.mm)
-      when 5 then Geom::Point3d.new(u_mm.mm, v_mm.mm, (@thickness_mm + off).mm)
-      when 6 then Geom::Point3d.new(u_mm.mm, v_mm.mm, (-off).mm)
-      else
-        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
-      end
+      face(face_number).point_3d(u_mm, v_mm, outward_offset_mm)
     end
 
     def x_mm
@@ -186,10 +156,7 @@ module SketchupLink
       group.set_attribute(DICT_NAME, 'width_mm', @width_mm)
       group.set_attribute(DICT_NAME, 'height_mm', @height_mm)
       group.set_attribute(DICT_NAME, 'thickness_mm', @thickness_mm)
-      save_edge_attribute(group, 'edge_front_mm', @edge_front_mm)
-      save_edge_attribute(group, 'edge_back_mm', @edge_back_mm)
-      save_edge_attribute(group, 'edge_left_mm', @edge_left_mm)
-      save_edge_attribute(group, 'edge_right_mm', @edge_right_mm)
+      group.set_attribute(DICT_NAME, 'faces', JSON.generate(@faces.values.map(&:to_h)))
     end
 
     # Creates the group. Pass false to run inside an operation started by the caller.
@@ -215,18 +182,22 @@ module SketchupLink
       validate_target_container!(target, model) if target
       state = placement_state
 
-      model.start_operation("Move #{@id}", true) if start_operation
-      begin
-        world = entity(model) ? world_transformation(model) : position_transformation
-        erase_entity(model)
-        @container_id = target&.id
-        create_group(model, parent_world_transformation(model).inverse * world)
-        model.commit_operation if start_operation
-      rescue StandardError
-        model.abort_operation if start_operation
-        restore_placement_state(state)
-        raise
+      work = lambda do
+        model.start_operation("Move #{@id}", true) if start_operation
+        begin
+          world = entity(model) ? world_transformation(model) : position_transformation
+          erase_entity(model)
+          @container_id = target&.id
+          create_group(model, parent_world_transformation(model).inverse * world)
+          model.commit_operation if start_operation
+        rescue StandardError
+          model.abort_operation if start_operation
+          restore_placement_state(state)
+          raise
+        end
       end
+
+      start_operation ? EditContext.with_panel_closed(model, self, &work) : work.call
     end
 
     # Rebuilds geometry inside the existing group; the group, its transformation and its
@@ -243,18 +214,24 @@ module SketchupLink
 
     def replace_geometry
       model = Sketchup.active_model
-      model.start_operation("Update #{@id}", true)
-      begin
-        rebuild_geometry(model)
-        model.commit_operation
-      rescue StandardError
-        model.abort_operation
-        raise
+      EditContext.with_panel_closed(model, self) do
+        model.start_operation("Update #{@id}", true)
+        begin
+          rebuild_geometry(model)
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
       end
     end
 
     def erase(start_operation: true)
       model = Sketchup.active_model
+      if start_operation
+        group = entity(model)
+        EditContext.exit_if_inside(model, group) if group
+      end
       model.start_operation("Delete #{@id}", true) if start_operation
       begin
         erase_entity(model)
@@ -266,37 +243,39 @@ module SketchupLink
     end
 
     def update_properties(properties)
-      allowed = POSITION_PROPERTIES + SIZE_PROPERTIES + EDGE_PROPERTIES
+      allowed = POSITION_PROPERTIES + SIZE_PROPERTIES + [FACES_PROPERTY]
       unknown = properties.keys - allowed
       raise ArgumentError, "Unsupported properties: #{unknown.join(', ')}." unless unknown.empty?
 
       position = properties.select { |name, _value| POSITION_PROPERTIES.include?(name) }
       size = properties.select { |name, _value| SIZE_PROPERTIES.include?(name) }
-      edges = properties.select { |name, _value| EDGE_PROPERTIES.include?(name) }
+      has_faces = properties.key?(FACES_PROPERTY)
       previous_size = [@width_mm, @height_mm, @thickness_mm]
-      previous_edges = [@edge_front_mm, @edge_back_mm, @edge_left_mm, @edge_right_mm]
+      previous_edges = snapshot_edges
 
       model = Sketchup.active_model
-      model.start_operation("Update #{@id}", true)
-      begin
-        size.each { |name, value| public_send("#{name}=", value) }
-        edges.each { |name, value| public_send("#{name}=", normalize_edge(value)) }
-        validate_edges!
-        group = entity(model)
-        if group
-          move_to(group, position) unless position.empty?
-          build_geometry(group) unless size.empty? && edges.empty?
-          save_attributes(group)
-        else
-          position.each { |name, value| instance_variable_set("@#{name}", value) }
-          create_group(model, position_transformation)
+      EditContext.with_panel_closed(model, self) do
+        model.start_operation("Update #{@id}", true)
+        begin
+          size.each { |name, value| public_send("#{name}=", value) }
+          apply_faces_update!(properties[FACES_PROPERTY]) if has_faces
+          validate_edges!
+          group = entity(model)
+          if group
+            move_to(group, position) unless position.empty?
+            build_geometry(group) unless size.empty? && !has_faces
+            save_attributes(group)
+          else
+            position.each { |name, value| instance_variable_set("@#{name}", value) }
+            create_group(model, position_transformation)
+          end
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          @width_mm, @height_mm, @thickness_mm = previous_size
+          restore_edges(previous_edges)
+          raise
         end
-        model.commit_operation
-      rescue StandardError
-        model.abort_operation
-        @width_mm, @height_mm, @thickness_mm = previous_size
-        @edge_front_mm, @edge_back_mm, @edge_left_mm, @edge_right_mm = previous_edges
-        raise
       end
     end
 
@@ -310,16 +289,18 @@ module SketchupLink
       group = entity(model)
       raise ArgumentError, "Panel #{@id} is not in the SketchUp model. Load the project first." unless group
 
-      model.start_operation("Rotate #{@id}", true)
-      begin
-        local_center = Geom::Point3d.new(@width_mm.mm / 2.0, @height_mm.mm / 2.0, @thickness_mm.mm / 2.0)
-        pivot = local_center.transform(group.transformation)
-        rotation = Geom::Transformation.rotation(pivot, axis_vector, angle_deg.degrees)
-        group.transformation = rotation * group.transformation
-        model.commit_operation
-      rescue StandardError
-        model.abort_operation
-        raise
+      EditContext.with_panel_closed(model, self) do
+        model.start_operation("Rotate #{@id}", true)
+        begin
+          local_center = Geom::Point3d.new(@width_mm.mm / 2.0, @height_mm.mm / 2.0, @thickness_mm.mm / 2.0)
+          pivot = local_center.transform(group.transformation)
+          rotation = Geom::Transformation.rotation(pivot, axis_vector, angle_deg.degrees)
+          group.transformation = rotation * group.transformation
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
       end
     end
 
@@ -336,10 +317,7 @@ module SketchupLink
         width_mm: @width_mm,
         height_mm: @height_mm,
         thickness_mm: @thickness_mm,
-        edge_front_mm: @edge_front_mm,
-        edge_back_mm: @edge_back_mm,
-        edge_left_mm: @edge_left_mm,
-        edge_right_mm: @edge_right_mm,
+        faces: @faces.values.map(&:to_h),
         origin_inch: origin,
         transformation: transformation ? transformation.to_a.map(&:to_f) : nil
       )
@@ -361,6 +339,7 @@ module SketchupLink
     # The outer dimensions always stay exact (finished part size); edge banding strips are
     # inset flush inside the box so furniture joints never shift when banding is toggled.
     def build_geometry(group)
+      EditContext.exit_if_inside(group.model, group)
       entities = group.entities
       entities.clear!
 
@@ -369,15 +348,15 @@ module SketchupLink
       t = thickness_mm.mm
       core_color = PanelColor.to_sketchup(parent_container&.color)
 
-      ef = (@edge_front_mm || 0.0).mm
-      eb = (@edge_back_mm || 0.0).mm
-      el = (@edge_left_mm || 0.0).mm
-      er = (@edge_right_mm || 0.0).mm
+      e1 = (edge_mm(PanelFace::W1) || 0.0).mm
+      e2 = (edge_mm(PanelFace::W2) || 0.0).mm
+      e3 = (edge_mm(PanelFace::H1) || 0.0).mm
+      e4 = (edge_mm(PanelFace::H2) || 0.0).mm
 
-      if ef == 0 && eb == 0 && el == 0 && er == 0
+      if e1 == 0 && e2 == 0 && e3 == 0 && e4 == 0
         build_plain_box(entities, w, h, t, core_color)
       else
-        build_banded_box(entities, w, h, t, ef, eb, el, er, core_color)
+        build_banded_box(entities, w, h, t, e1, e2, e3, e4, core_color)
       end
 
       panel_drillings = drillings
@@ -582,12 +561,12 @@ module SketchupLink
         [0, 0, t], [w, 0, t], [w, h, t], [0, h, t]  # top: 4..7
       ].map { |x, y, z| Geom::Point3d.new(x, y, z) }
       quads = [
-        [0, 3, 2, 1], # bottom (-Z)
-        [4, 5, 6, 7], # top    (+Z)
-        [0, 1, 5, 4], # front  (-Y)
-        [2, 3, 7, 6], # back   (+Y)
-        [0, 4, 7, 3], # left   (-X)
-        [1, 2, 6, 5]  # right  (+X)
+        [0, 3, 2, 1], # Face 6: Низ  (-Z)
+        [4, 5, 6, 7], # Face 5: Верх (+Z)
+        [0, 1, 5, 4], # Face 1: Ш1   (-Y)
+        [2, 3, 7, 6], # Face 2: Ш2   (+Y)
+        [0, 4, 7, 3], # Face 3: В1   (-X)
+        [1, 2, 6, 5]  # Face 4: В2   (+X)
       ]
       faces = quads.map do |indexes|
         face = entities.add_face(indexes.map { |index| corners[index] })
@@ -600,96 +579,96 @@ module SketchupLink
       faces.each { |face| face.material = core_color }
     end
 
-    def build_banded_box(entities, w, h, t, ef, eb, el, er, core_color)
+    def build_banded_box(entities, w, h, t, e1, e2, e3, e4, core_color)
       xs = [0.0]
-      xs << el if el > 0
-      xs << (w - er) if er > 0
+      xs << e3 if e3 > 0
+      xs << (w - e4) if e4 > 0
       xs << w
 
       ys = [0.0]
-      ys << ef if ef > 0
-      ys << (h - eb) if eb > 0
+      ys << e1 if e1 > 0
+      ys << (h - e2) if e2 > 0
       ys << h
 
       face_materials = []
 
-      # Bottom (-Z) and top (+Z) faces subdivided by edge-band strips.
+      # Flat faces 6 (Низ, -Z) and 5 (Верх, +Z) subdivided by edge-band strips.
       (0...(xs.length - 1)).each do |ix|
         x0 = xs[ix]
         x1 = xs[ix + 1]
-        is_left = el > 0 && ix == 0
-        is_right = er > 0 && ix == xs.length - 2
+        is_w3 = e3 > 0 && ix == 0
+        is_w4 = e4 > 0 && ix == xs.length - 2
 
         (0...(ys.length - 1)).each do |iy|
           y0 = ys[iy]
           y1 = ys[iy + 1]
-          is_front = ef > 0 && iy == 0
-          is_back = eb > 0 && iy == ys.length - 2
+          is_w1 = e1 > 0 && iy == 0
+          is_w2 = e2 > 0 && iy == ys.length - 2
 
-          mat = strip_material(is_front, is_back, is_left, is_right, core_color)
+          mat = strip_material(is_w1, is_w2, is_w3, is_w4, core_color)
           face_materials << [add_quad(entities, [[x0, y0, 0], [x0, y1, 0], [x1, y1, 0], [x1, y0, 0]]), mat]
           face_materials << [add_quad(entities, [[x0, y0, t], [x1, y0, t], [x1, y1, t], [x0, y1, t]]), mat]
         end
       end
 
-      # Front (-Y) and back (+Y) side faces, sharing vertices with the X subdivisions.
+      # Edge faces 1 (Ш1, -Y) and 2 (Ш2, +Y), sharing vertices with the X subdivisions.
       (0...(xs.length - 1)).each do |ix|
         x0 = xs[ix]
         x1 = xs[ix + 1]
-        is_left = el > 0 && ix == 0
-        is_right = er > 0 && ix == xs.length - 2
+        is_h1 = e3 > 0 && ix == 0
+        is_h2 = e4 > 0 && ix == xs.length - 2
 
-        front_mat = if ef > 0
-                      edge_color(@edge_front_mm)
-                    elsif is_left
-                      edge_color(@edge_left_mm)
-                    elsif is_right
-                      edge_color(@edge_right_mm)
-                    else
-                      core_color
-                    end
-        back_mat = if eb > 0
-                     edge_color(@edge_back_mm)
-                   elsif is_left
-                     edge_color(@edge_left_mm)
-                   elsif is_right
-                     edge_color(@edge_right_mm)
-                   else
-                     core_color
-                   end
+        w1_mat = if e1 > 0
+                   edge_color(edge_mm(PanelFace::W1))
+                 elsif is_h1
+                   edge_color(edge_mm(PanelFace::H1))
+                 elsif is_h2
+                   edge_color(edge_mm(PanelFace::H2))
+                 else
+                   core_color
+                 end
+        w2_mat = if e2 > 0
+                   edge_color(edge_mm(PanelFace::W2))
+                 elsif is_h1
+                   edge_color(edge_mm(PanelFace::H1))
+                 elsif is_h2
+                   edge_color(edge_mm(PanelFace::H2))
+                 else
+                   core_color
+                 end
 
-        face_materials << [add_quad(entities, [[x0, 0, 0], [x1, 0, 0], [x1, 0, t], [x0, 0, t]]), front_mat]
-        face_materials << [add_quad(entities, [[x1, h, 0], [x0, h, 0], [x0, h, t], [x1, h, t]]), back_mat]
+        face_materials << [add_quad(entities, [[x0, 0, 0], [x1, 0, 0], [x1, 0, t], [x0, 0, t]]), w1_mat]
+        face_materials << [add_quad(entities, [[x1, h, 0], [x0, h, 0], [x0, h, t], [x1, h, t]]), w2_mat]
       end
 
-      # Left (-X) and right (+X) side faces, sharing vertices with the Y subdivisions.
+      # Edge faces 3 (В1, -X) and 4 (В2, +X), sharing vertices with the Y subdivisions.
       (0...(ys.length - 1)).each do |iy|
         y0 = ys[iy]
         y1 = ys[iy + 1]
-        is_front = ef > 0 && iy == 0
-        is_back = eb > 0 && iy == ys.length - 2
+        is_w1 = e1 > 0 && iy == 0
+        is_w2 = e2 > 0 && iy == ys.length - 2
 
-        left_mat = if el > 0
-                     edge_color(@edge_left_mm)
-                   elsif is_front
-                     edge_color(@edge_front_mm)
-                   elsif is_back
-                     edge_color(@edge_back_mm)
-                   else
-                     core_color
-                   end
-        right_mat = if er > 0
-                      edge_color(@edge_right_mm)
-                    elsif is_front
-                      edge_color(@edge_front_mm)
-                    elsif is_back
-                      edge_color(@edge_back_mm)
-                    else
-                      core_color
-                    end
+        h1_mat = if e3 > 0
+                   edge_color(edge_mm(PanelFace::H1))
+                 elsif is_w1
+                   edge_color(edge_mm(PanelFace::W1))
+                 elsif is_w2
+                   edge_color(edge_mm(PanelFace::W2))
+                 else
+                   core_color
+                 end
+        h2_mat = if e4 > 0
+                   edge_color(edge_mm(PanelFace::H2))
+                 elsif is_w1
+                   edge_color(edge_mm(PanelFace::W1))
+                 elsif is_w2
+                   edge_color(edge_mm(PanelFace::W2))
+                 else
+                   core_color
+                 end
 
-        face_materials << [add_quad(entities, [[0, y1, 0], [0, y0, 0], [0, y0, t], [0, y1, t]]), left_mat]
-        face_materials << [add_quad(entities, [[w, y0, 0], [w, y1, 0], [w, y1, t], [w, y0, t]]), right_mat]
+        face_materials << [add_quad(entities, [[0, y1, 0], [0, y0, 0], [0, y0, t], [0, y1, t]]), h1_mat]
+        face_materials << [add_quad(entities, [[w, y0, 0], [w, y1, 0], [w, y1, t], [w, y0, t]]), h2_mat]
       end
 
       orient_outward(face_materials.map(&:first), Geom::Point3d.new(w / 2.0, h / 2.0, t / 2.0))
@@ -703,12 +682,12 @@ module SketchupLink
       face
     end
 
-    def strip_material(is_front, is_back, is_left, is_right, core_color)
+    def strip_material(is_w1, is_w2, is_h1, is_h2, core_color)
       thicknesses = []
-      thicknesses << @edge_front_mm if is_front
-      thicknesses << @edge_back_mm if is_back
-      thicknesses << @edge_left_mm if is_left
-      thicknesses << @edge_right_mm if is_right
+      thicknesses << edge_mm(PanelFace::W1) if is_w1
+      thicknesses << edge_mm(PanelFace::W2) if is_w2
+      thicknesses << edge_mm(PanelFace::H1) if is_h1
+      thicknesses << edge_mm(PanelFace::H2) if is_h2
       thicknesses.empty? ? core_color : edge_color(thicknesses.max)
     end
 
@@ -724,31 +703,63 @@ module SketchupLink
       end
     end
 
-    def save_edge_attribute(group, name, value)
-      if value.nil?
-        group.delete_attribute(DICT_NAME, name)
-      else
-        group.set_attribute(DICT_NAME, name, value)
+    def build_faces(raw_faces)
+      edges_by_number = extract_face_edges(raw_faces)
+      PanelFace::ALL_NUMBERS.each_with_object({}) do |number, result|
+        result[number] = PanelFace.new(panel: self, number: number, edge_mm: edges_by_number[number])
       end
     end
 
-    def normalize_edge(value)
-      return nil if value.nil?
-      unless value.is_a?(Numeric) && !value.is_a?(Complex) && value.finite? && value >= MIN_EDGE_MM && value <= MAX_EDGE_MM
-        raise ArgumentError, "Edge banding thickness must be between #{MIN_EDGE_MM} and #{MAX_EDGE_MM} mm."
+    def apply_faces_update!(raw_faces)
+      extract_face_edges(raw_faces).each do |number, edge_value|
+        face(number).edge_mm = edge_value
       end
+    end
 
-      value.to_f.round(2)
+    def extract_face_edges(raw_faces)
+      return {} if raw_faces.nil?
+
+      edges = {}
+      case raw_faces
+      when Array
+        raw_faces.each do |entry|
+          raise ArgumentError, 'Each face entry must be a Hash.' unless entry.is_a?(Hash)
+
+          number = (entry['number'] || entry[:number]).to_i
+          PanelFace.definition(number)
+          has_edge = entry.key?('edge_mm') || entry.key?(:edge_mm)
+          next unless has_edge
+
+          edges[number] = entry.key?('edge_mm') ? entry['edge_mm'] : entry[:edge_mm]
+        end
+      when Hash
+        raw_faces.each do |key, value|
+          number = key.to_i
+          PanelFace.definition(number)
+          edges[number] = value.is_a?(Hash) ? (value.key?('edge_mm') ? value['edge_mm'] : value[:edge_mm]) : value
+        end
+      else
+        raise ArgumentError, 'faces must be an Array of face objects or a Hash keyed by face number (1..6).'
+      end
+      edges
+    end
+
+    def snapshot_edges
+      @faces.transform_values(&:edge_mm)
+    end
+
+    def restore_edges(previous_edges)
+      previous_edges.each { |number, value| @faces[number].edge_mm = value }
     end
 
     def validate_edges!
-      left_right = (@edge_left_mm || 0.0) + (@edge_right_mm || 0.0)
-      front_back = (@edge_front_mm || 0.0) + (@edge_back_mm || 0.0)
-      if left_right >= @width_mm
-        raise ArgumentError, 'Combined left and right edge banding must be smaller than width_mm.'
+      h1_h2 = (edge_mm(PanelFace::H1) || 0.0) + (edge_mm(PanelFace::H2) || 0.0)
+      w1_w2 = (edge_mm(PanelFace::W1) || 0.0) + (edge_mm(PanelFace::W2) || 0.0)
+      if h1_h2 >= @width_mm
+        raise ArgumentError, 'Combined edge banding on faces 3 (В1) and 4 (В2) must be smaller than width_mm.'
       end
-      if front_back >= @height_mm
-        raise ArgumentError, 'Combined front and back edge banding must be smaller than height_mm.'
+      if w1_w2 >= @height_mm
+        raise ArgumentError, 'Combined edge banding on faces 1 (Ш1) and 2 (Ш2) must be smaller than height_mm.'
       end
     end
 

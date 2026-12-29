@@ -146,14 +146,16 @@ module SketchupLink
     def set_applied!(value, model = Sketchup.active_model)
       @applied = !!value
       target_panel = panel
-      model.start_operation(@applied ? "Apply drilling #{@name}" : "Unapply drilling #{@name}", true)
-      begin
-        Drilling.save_to_model(model, self)
-        target_panel&.rebuild_geometry(model)
-        model.commit_operation
-      rescue StandardError
-        model.abort_operation
-        raise
+      EditContext.with_panel_closed(model, target_panel) do
+        model.start_operation(@applied ? "Apply drilling #{@name}" : "Unapply drilling #{@name}", true)
+        begin
+          Drilling.save_to_model(model, self)
+          target_panel&.rebuild_geometry(model)
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          raise
+        end
       end
     end
 

@@ -22,17 +22,8 @@ public sealed record Panel : SketchUpObject
     [JsonPropertyName("thickness_mm")]
     public double ThicknessMm { get; init; }
 
-    [JsonPropertyName("edge_front_mm")]
-    public double? EdgeFrontMm { get; init; }
-
-    [JsonPropertyName("edge_back_mm")]
-    public double? EdgeBackMm { get; init; }
-
-    [JsonPropertyName("edge_left_mm")]
-    public double? EdgeLeftMm { get; init; }
-
-    [JsonPropertyName("edge_right_mm")]
-    public double? EdgeRightMm { get; init; }
+    [JsonPropertyName("faces")]
+    public IReadOnlyList<PanelFace> Faces { get; init; } = PanelFaces.Defaults;
 
     /// <summary>The PanelContainer of the panel; null at the model root.</summary>
     [JsonPropertyName("container_id")]

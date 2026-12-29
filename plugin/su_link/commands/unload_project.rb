@@ -27,9 +27,7 @@ module SketchupLink
           entities_to_remove = targets.flat_map { |c| [c] + c.descendants }
                                       .map { |obj| obj.entity(model) }
                                       .compact
-          if model.respond_to?(:active_path=) && model.active_path&.any? { |e| entities_to_remove.include?(e) }
-            model.active_path = nil
-          end
+          EditContext.exit_if_inside(model, entities_to_remove)
 
           model.start_operation("Unload project #{project_name || project_id}", true)
           begin

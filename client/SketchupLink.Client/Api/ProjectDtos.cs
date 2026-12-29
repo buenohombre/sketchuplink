@@ -86,10 +86,7 @@ public sealed record PanelResponse(
     double WidthMm,
     double HeightMm,
     double ThicknessMm,
-    double? EdgeFrontMm,
-    double? EdgeBackMm,
-    double? EdgeLeftMm,
-    double? EdgeRightMm,
+    IReadOnlyList<PanelFace> Faces,
     double XMm,
     double YMm,
     double ZMm,
@@ -130,12 +127,8 @@ public sealed record ChangeProjectPropertiesRequest(string Name);
 
 public sealed record ChangePanelContainerPropertiesRequest(string Name);
 
-/// <summary>Edge banding thickness in millimetres for each of the 4 panel sides (null = no edge banding).</summary>
-public sealed record UpdatePanelEdgesRequest(
-    double? EdgeFrontMm,
-    double? EdgeBackMm,
-    double? EdgeLeftMm,
-    double? EdgeRightMm);
+/// <summary>Edge banding updates for one or more numbered panel faces (1..4 edges; null removes banding).</summary>
+public sealed record UpdatePanelFacesRequest(IReadOnlyList<PanelFaceEdgeUpdate> Faces);
 
 /// <summary>Rotates a panel around one of the parent container's axes (<c>x</c>, <c>y</c> or <c>z</c>).</summary>
 public sealed record RotatePanelRequest(string Axis, double AngleDeg = 90);
@@ -169,7 +162,8 @@ public sealed record CreateDrillingRequest(
     double? PairedEdgeDiameterMm = null,
     bool? ApplyImmediately = null,
     DrillingLine? Line = null,
-    IReadOnlyList<DrillingHole>? Holes = null);
+    IReadOnlyList<DrillingHole>? Holes = null,
+    bool? SyncSketchup = null);
 
 public sealed record CreateDrillingResult(
     ProjectResponse Project,

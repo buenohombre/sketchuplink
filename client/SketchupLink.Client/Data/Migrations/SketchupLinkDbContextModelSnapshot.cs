@@ -8,7 +8,7 @@ using SketchupLink.Client.Data;
 
 #nullable disable
 
-namespace SketchupLink.Client.Data
+namespace SketchupLink.Client.Data.Migrations
 {
     [DbContext(typeof(SketchupLinkDbContext))]
     partial class SketchupLinkDbContextModelSnapshot : ModelSnapshot
@@ -159,21 +159,10 @@ namespace SketchupLink.Client.Data
                         .HasColumnType("character varying(128)")
                         .HasColumnName("container_id");
 
-                    b.Property<double?>("EdgeBackMm")
-                        .HasColumnType("double precision")
-                        .HasColumnName("edge_back_mm");
-
-                    b.Property<double?>("EdgeFrontMm")
-                        .HasColumnType("double precision")
-                        .HasColumnName("edge_front_mm");
-
-                    b.Property<double?>("EdgeLeftMm")
-                        .HasColumnType("double precision")
-                        .HasColumnName("edge_left_mm");
-
-                    b.Property<double?>("EdgeRightMm")
-                        .HasColumnType("double precision")
-                        .HasColumnName("edge_right_mm");
+                    b.Property<string>("FacesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("faces_json");
 
                     b.Property<double>("HeightMm")
                         .HasColumnType("double precision")

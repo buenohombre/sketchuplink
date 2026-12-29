@@ -7,14 +7,8 @@ const props = defineProps({
 
 const tree = inject('containerTree')
 
-const FACES = [
-  { number: 1, code: 'Ш1', label: '1: Ш1 (-Y)', kind: 'edge' },
-  { number: 2, code: 'Ш2', label: '2: Ш2 (+Y)', kind: 'edge' },
-  { number: 3, code: 'В1', label: '3: В1 (-X)', kind: 'edge' },
-  { number: 4, code: 'В2', label: '4: В2 (+X)', kind: 'edge' },
-  { number: 5, code: 'Верх', label: '5: Верх (+Z)', kind: 'face' },
-  { number: 6, code: 'Низ', label: '6: Низ (-Z)', kind: 'face' },
-]
+const faces = computed(() => tree.panelFaces(props.panel))
+const edgeFaces = computed(() => faces.value.filter((face) => face.kind === 'edge'))
 
 const PRESETS = [
   { id: 'rastex15_cam', label: 'Hettich Rastex 15 — чашка Ø15×13 (пласть)', faceKind: 'face', dia: 15, depth: 13 },
@@ -87,7 +81,7 @@ function faceDims(faceNumber) {
 }
 
 function faceLabel(faceNumber) {
-  const found = FACES.find((f) => f.number === faceNumber)
+  const found = faces.value.find((f) => f.number === faceNumber)
   return found ? `Грань ${found.number} · ${found.code}` : `Грань ${faceNumber}`
 }
 
@@ -445,13 +439,13 @@ const holeKindLabel = (kind) => {
       <div class="face-legend" title="Нумерованные грани панели">
         <span class="drilling-label">Грани:</span>
         <span
-          v-for="face in FACES"
+          v-for="face in faces"
           :key="face.number"
           class="face-chip"
           :class="face.kind === 'face' ? 'face-chip-flat' : 'face-chip-edge'"
-          :title="`${face.label} — ${tree.formatNumber(faceDims(face.number).uMax)}×${tree.formatNumber(faceDims(face.number).vMax)} мм`"
+          :title="`${face.number}: ${face.label} — ${tree.formatNumber(faceDims(face.number).uMax)}×${tree.formatNumber(faceDims(face.number).vMax)} мм${face.edge_mm != null ? ` · кромка ${tree.formatEdge(face.edge_mm)} мм` : ''}`"
         >
-          <strong>{{ face.number }}</strong> {{ face.code }}
+          <strong>{{ face.number }}</strong> {{ face.code }}<template v-if="face.edge_mm != null"> · {{ tree.formatEdge(face.edge_mm) }}</template>
         </span>
       </div>
       <div class="drilling-header-actions">
@@ -499,7 +493,7 @@ const holeKindLabel = (kind) => {
           <span>Целевая грань панели (1–4 торцы, 5–6 пласти)</span>
           <div class="face-picker" role="radiogroup" aria-label="Номер грани панели">
             <button
-              v-for="face in FACES"
+              v-for="face in faces"
               :key="face.number"
               type="button"
               class="face-pick-btn"
@@ -528,10 +522,9 @@ const holeKindLabel = (kind) => {
           <label v-if="isFlatFace" class="drilling-field">
             <span>Линия параллельно торцу</span>
             <select v-model.number="form.reference_edge" class="text-input drilling-select">
-              <option :value="1">1: Ш1 (-Y)</option>
-              <option :value="2">2: Ш2 (+Y)</option>
-              <option :value="3">3: В1 (-X)</option>
-              <option :value="4">4: В2 (+X)</option>
+              <option v-for="face in edgeFaces" :key="face.number" :value="face.number">
+                {{ face.number }}: {{ face.label }}
+              </option>
             </select>
           </label>
           <label v-if="isFlatFace" class="drilling-field">

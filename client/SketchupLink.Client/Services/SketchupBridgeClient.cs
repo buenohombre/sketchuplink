@@ -78,19 +78,13 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
-    public Task<Panel> UpdatePanelEdgesAsync(
+    public Task<Panel> UpdatePanelFacesAsync(
         string panelId,
-        double? edgeFrontMm,
-        double? edgeBackMm,
-        double? edgeLeftMm,
-        double? edgeRightMm,
+        IReadOnlyList<PanelFace> faces,
         CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new UpdatePanelCommand(panelId)
-                .Set("edge_front_mm", edgeFrontMm)
-                .Set("edge_back_mm", edgeBackMm)
-                .Set("edge_left_mm", edgeLeftMm)
-                .Set("edge_right_mm", edgeRightMm)
+                .SetFaces(faces)
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 

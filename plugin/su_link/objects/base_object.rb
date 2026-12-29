@@ -106,6 +106,7 @@ module SketchupLink
     # deletion as a user action.
     def erase_entity(model)
       existing = entity(model)
+      EditContext.exit_if_inside(model, existing) if existing
       @entity_id = nil
       existing.erase! if existing
     end

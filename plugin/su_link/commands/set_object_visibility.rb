@@ -25,6 +25,8 @@ module SketchupLink
           !group.visible?
         end
 
+        EditContext.exit_if_inside(model, group) unless target
+
         label = object.respond_to?(:name) ? object.name : object.id
         model.start_operation("#{target ? 'Show' : 'Hide'} #{label}", true)
         begin

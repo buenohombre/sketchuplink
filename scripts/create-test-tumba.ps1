@@ -68,8 +68,8 @@ $bottom = Add-CabinetPanel -ProjectId $projectId -ContainerId $containerId -Widt
 Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($bottom.id)/move" -Body @{
     x_mm = 18; y_mm = 0; z_mm = 0
 } | Out-Null
-Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($bottom.id)/edges" -Body @{
-    edge_front_mm = 2.0; edge_back_mm = $null; edge_left_mm = $null; edge_right_mm = $null
+Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($bottom.id)/faces" -Body @{
+    faces = @( @{ number = 1; edge_mm = 2.0 } )
 } | Out-Null
 
 # 2. Крышка: 564 x 500 x 18 at (18, 0, 702)
@@ -78,8 +78,8 @@ $top = Add-CabinetPanel -ProjectId $projectId -ContainerId $containerId -WidthMm
 Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($top.id)/move" -Body @{
     x_mm = 18; y_mm = 0; z_mm = 702
 } | Out-Null
-Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($top.id)/edges" -Body @{
-    edge_front_mm = 2.0; edge_back_mm = $null; edge_left_mm = $null; edge_right_mm = $null
+Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($top.id)/faces" -Body @{
+    faces = @( @{ number = 1; edge_mm = 2.0 } )
 } | Out-Null
 
 # 3. Полка: 564 x 500 x 18 at (18, 0, 351)
@@ -88,8 +88,8 @@ $shelf = Add-CabinetPanel -ProjectId $projectId -ContainerId $containerId -Width
 Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($shelf.id)/move" -Body @{
     x_mm = 18; y_mm = 0; z_mm = 351
 } | Out-Null
-Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($shelf.id)/edges" -Body @{
-    edge_front_mm = 2.0; edge_back_mm = $null; edge_left_mm = $null; edge_right_mm = $null
+Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($shelf.id)/faces" -Body @{
+    faces = @( @{ number = 1; edge_mm = 2.0 } )
 } | Out-Null
 
 # 4. Левая боковина: 720 x 500 x 18, rotated -90 around Y, origin at (18, 0, 0)
@@ -102,8 +102,12 @@ Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$cont
 Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($leftSide.id)/move" -Body @{
     x_mm = 18; y_mm = 0; z_mm = 0
 } | Out-Null
-Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($leftSide.id)/edges" -Body @{
-    edge_front_mm = 2.0; edge_back_mm = $null; edge_left_mm = 0.4; edge_right_mm = 0.4
+Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($leftSide.id)/faces" -Body @{
+    faces = @(
+        @{ number = 1; edge_mm = 2.0 }
+        @{ number = 3; edge_mm = 0.4 }
+        @{ number = 4; edge_mm = 0.4 }
+    )
 } | Out-Null
 
 # 5. Правая боковина: 720 x 500 x 18, rotated -90 around Y, origin at (600, 0, 0)
@@ -116,8 +120,12 @@ Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$cont
 Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($rightSide.id)/move" -Body @{
     x_mm = 600; y_mm = 0; z_mm = 0
 } | Out-Null
-Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($rightSide.id)/edges" -Body @{
-    edge_front_mm = 2.0; edge_back_mm = $null; edge_left_mm = 0.4; edge_right_mm = 0.4
+Invoke-SuApi -Method POST -Path "/api/projects/$projectId/panel-containers/$containerId/panels/$($rightSide.id)/faces" -Body @{
+    faces = @(
+        @{ number = 1; edge_mm = 2.0 }
+        @{ number = 3; edge_mm = 0.4 }
+        @{ number = 4; edge_mm = 0.4 }
+    )
 } | Out-Null
 
 Write-Host "Adding Master 32 (Hettich Rastex 15 + dowels) drillings to horizontal panels..."

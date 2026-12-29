@@ -17,22 +17,18 @@ const hidden = computed(() => !!tree.hiddenObjects[id.value])
 const size = computed(() => tree.panelSize(id.value))
 
 const EDGE_PRESETS = [0.4, 1, 2]
-const EDGE_SIDES = [
-  { key: 'edge_front_mm', short: 'Ш1', label: 'Ш1 (передний торец, -Y)' },
-  { key: 'edge_back_mm', short: 'Ш2', label: 'Ш2 (задний торец, +Y)' },
-  { key: 'edge_left_mm', short: 'В1', label: 'В1 (левый торец, -X)' },
-  { key: 'edge_right_mm', short: 'В2', label: 'В2 (правый торец, +X)' },
-]
 const ROTATE_AXES = [
   { axis: 'x', label: 'X', title: 'Повернуть на 90° вокруг оси X (красной); Shift+клик: −90°' },
   { axis: 'y', label: 'Y', title: 'Повернуть на 90° вокруг оси Y (зелёной); Shift+клик: −90°' },
   { axis: 'z', label: 'Z', title: 'Повернуть на 90° вокруг оси Z (синей); Shift+клик: −90°' },
 ]
 
-const hasAnyEdge = (panel) => EDGE_SIDES.some((side) => panel[side.key] != null)
+const hasAnyEdge = (panel) => tree.panelEdgeFaces(panel).some((face) => face.edge_mm != null)
 const allEdgesMatchActive = (panel) => {
   const active = Number(tree.edgeThicknessMm)
-  return EDGE_SIDES.every((side) => panel[side.key] != null && Math.abs(panel[side.key] - active) < 0.001)
+  return tree.panelEdgeFaces(panel).every(
+    (face) => face.edge_mm != null && Math.abs(face.edge_mm - active) < 0.001,
+  )
 }
 const edgePreviewStyle = (panel) => {
   const colorFor = (value) => {
@@ -44,25 +40,29 @@ const edgePreviewStyle = (panel) => {
   }
   const widthFor = (value) => (value == null ? '1px' : value > 1.2 ? '3px' : '2px')
   const styleFor = (value) => (value == null ? 'dashed' : 'solid')
+  const e1 = tree.panelFaceEdge(panel, 1) // Ш1 (-Y)
+  const e2 = tree.panelFaceEdge(panel, 2) // Ш2 (+Y)
+  const e3 = tree.panelFaceEdge(panel, 3) // В1 (-X)
+  const e4 = tree.panelFaceEdge(panel, 4) // В2 (+X)
   return {
-    borderBottomColor: colorFor(panel.edge_front_mm),
-    borderBottomWidth: widthFor(panel.edge_front_mm),
-    borderBottomStyle: styleFor(panel.edge_front_mm),
-    borderTopColor: colorFor(panel.edge_back_mm),
-    borderTopWidth: widthFor(panel.edge_back_mm),
-    borderTopStyle: styleFor(panel.edge_back_mm),
-    borderLeftColor: colorFor(panel.edge_left_mm),
-    borderLeftWidth: widthFor(panel.edge_left_mm),
-    borderLeftStyle: styleFor(panel.edge_left_mm),
-    borderRightColor: colorFor(panel.edge_right_mm),
-    borderRightWidth: widthFor(panel.edge_right_mm),
-    borderRightStyle: styleFor(panel.edge_right_mm),
+    borderBottomColor: colorFor(e1),
+    borderBottomWidth: widthFor(e1),
+    borderBottomStyle: styleFor(e1),
+    borderTopColor: colorFor(e2),
+    borderTopWidth: widthFor(e2),
+    borderTopStyle: styleFor(e2),
+    borderLeftColor: colorFor(e3),
+    borderLeftWidth: widthFor(e3),
+    borderLeftStyle: styleFor(e3),
+    borderRightColor: colorFor(e4),
+    borderRightWidth: widthFor(e4),
+    borderRightStyle: styleFor(e4),
   }
 }
 const edgePreviewTitle = (panel) => {
-  const active = EDGE_SIDES
-    .filter((side) => panel[side.key] != null)
-    .map((side) => `${side.short}: ${tree.formatEdge(panel[side.key])} мм`)
+  const active = tree.panelEdgeFaces(panel)
+    .filter((face) => face.edge_mm != null)
+    .map((face) => `${face.number} (${face.code}): ${tree.formatEdge(face.edge_mm)} мм`)
   return active.length ? `Кромка: ${active.join(', ')}` : 'Без кромки'
 }
 
@@ -321,30 +321,30 @@ const drillingStats = (panel) => {
                       :title="edgePreviewTitle(panel)"
                       aria-hidden="true"
                     ></span>
-                    <div class="edge-buttons" role="group" aria-label="Кромка по сторонам панели">
+                    <div class="edge-buttons" role="group" aria-label="Кромка по граням панели (1–4)">
                       <button
-                        v-for="side in EDGE_SIDES"
-                        :key="side.key"
+                        v-for="face in tree.panelEdgeFaces(panel)"
+                        :key="face.number"
                         class="edge-btn"
-                        :class="panel[side.key] != null ? ['has-edge', `tier-${tree.edgeTier(panel[side.key])}`] : 'no-edge'"
+                        :class="face.edge_mm != null ? ['has-edge', `tier-${tree.edgeTier(face.edge_mm)}`] : 'no-edge'"
                         type="button"
                         :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
-                        :title="panel[side.key] != null
-                          ? `Убрать кромку ${tree.formatEdge(panel[side.key])} мм — ${side.label}`
-                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм — ${side.label}`"
-                        :aria-label="panel[side.key] != null
-                          ? `Убрать кромку ${tree.formatEdge(panel[side.key])} мм со стороны ${side.short}`
-                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм на сторону ${side.short}`"
-                        @click.stop="tree.togglePanelEdge(container, panel, side.key)"
+                        :title="face.edge_mm != null
+                          ? `Убрать кромку ${tree.formatEdge(face.edge_mm)} мм — грань ${face.number}: ${face.label}`
+                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм — грань ${face.number}: ${face.label}`"
+                        :aria-label="face.edge_mm != null
+                          ? `Убрать кромку ${tree.formatEdge(face.edge_mm)} мм с грани ${face.number} (${face.code})`
+                          : `Добавить кромку ${tree.formatEdge(tree.edgeThicknessMm)} мм на грань ${face.number} (${face.code})`"
+                        @click.stop="tree.togglePanelFaceEdge(container, panel, face.number)"
                       >
-                        <template v-if="panel[side.key] != null">
-                          <span class="edge-side-code">{{ side.short }}</span>
-                          <span class="edge-side-val">{{ tree.formatEdge(panel[side.key]) }}</span>
+                        <template v-if="face.edge_mm != null">
+                          <span class="edge-side-code">{{ face.code }}</span>
+                          <span class="edge-side-val">{{ tree.formatEdge(face.edge_mm) }}</span>
                           <span class="edge-side-x" aria-hidden="true">×</span>
                         </template>
                         <template v-else>
                           <span class="edge-side-plus" aria-hidden="true">+</span>
-                          <span class="edge-side-code">{{ side.short }}</span>
+                          <span class="edge-side-code">{{ face.code }}</span>
                         </template>
                       </button>
                       <button

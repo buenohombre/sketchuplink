@@ -221,27 +221,22 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task UpdatePanelEdgesAsync(
+    public async Task UpdatePanelFacesAsync(
         string projectId,
         string containerId,
         string panelId,
-        double? edgeFrontMm,
-        double? edgeBackMm,
-        double? edgeLeftMm,
-        double? edgeRightMm,
+        IReadOnlyList<PanelFace> faces,
         CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
+        var facesJson = PanelFaces.Serialize(faces);
         var now = DateTimeOffset.UtcNow;
         var updated = await db.Panels
             .Where(item => item.Id == panelId && item.ContainerId == containerId && item.Container!.ProjectId == projectId)
             .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.EdgeFrontMm, edgeFrontMm)
-                .SetProperty(item => item.EdgeBackMm, edgeBackMm)
-                .SetProperty(item => item.EdgeLeftMm, edgeLeftMm)
-                .SetProperty(item => item.EdgeRightMm, edgeRightMm)
+                .SetProperty(item => item.FacesJson, facesJson)
                 .SetProperty(item => item.UpdatedAt, now),
                 cancellationToken);
 
@@ -569,7 +564,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             rows.Panels.Add(new PanelRow(
                 change.Id, change.ContainerId!,
                 change.WidthMm!.Value, change.HeightMm!.Value, change.ThicknessMm!.Value,
-                change.EdgeFrontMm, change.EdgeBackMm, change.EdgeLeftMm, change.EdgeRightMm,
+                PanelFaces.Serialize(change.Faces),
                 change.XMm ?? 0, change.YMm ?? 0, change.ZMm ?? 0,
                 change.Transformation?.ToArray(), Position: null));
         }
@@ -685,10 +680,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         double WidthMm,
         double HeightMm,
         double ThicknessMm,
-        double? EdgeFrontMm,
-        double? EdgeBackMm,
-        double? EdgeLeftMm,
-        double? EdgeRightMm,
+        string FacesJson,
         double XMm,
         double YMm,
         double ZMm,
@@ -718,7 +710,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                 Panels.Add(new PanelRow(
                     panel.Id, container.Id,
                     panel.WidthMm, panel.HeightMm, panel.ThicknessMm,
-                    panel.EdgeFrontMm, panel.EdgeBackMm, panel.EdgeLeftMm, panel.EdgeRightMm,
+                    PanelFaces.Serialize(panel.Faces),
                     panel.XMm, panel.YMm, panel.ZMm,
                     panel.Transformation?.ToArray(), index));
             }
@@ -958,10 +950,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                 panel.WidthMm = row.WidthMm;
                 panel.HeightMm = row.HeightMm;
                 panel.ThicknessMm = row.ThicknessMm;
-                panel.EdgeFrontMm = row.EdgeFrontMm;
-                panel.EdgeBackMm = row.EdgeBackMm;
-                panel.EdgeLeftMm = row.EdgeLeftMm;
-                panel.EdgeRightMm = row.EdgeRightMm;
+                panel.FacesJson = row.FacesJson;
                 panel.XMm = row.XMm;
                 panel.YMm = row.YMm;
                 panel.ZMm = row.ZMm;
@@ -1145,10 +1134,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                                 panel.WidthMm,
                                 panel.HeightMm,
                                 panel.ThicknessMm,
-                                panel.EdgeFrontMm,
-                                panel.EdgeBackMm,
-                                panel.EdgeLeftMm,
-                                panel.EdgeRightMm,
+                                PanelFaces.Deserialize(panel.FacesJson),
                                 panel.XMm,
                                 panel.YMm,
                                 panel.ZMm,

@@ -126,28 +126,36 @@ module SketchupLink
       validate_target_container!(target, model) if target
       state = placement_state
 
-      model.start_operation("Move #{@name}", true) if start_operation
-      begin
-        old_group = entity(model)
-        world = old_group ? world_transformation(model) : Geom::Transformation.new
-        @container_id = target&.id
-        @project_id = nil if target # nested containers take the project of their root
-        create_sketchup_group(model, transformation: parent_world_transformation(model).inverse * world)
-        # The new group has the same world placement, so children keep theirs.
-        children.each { |child| child.reparent(self, start_operation: false) }
-        if old_group
-          old_group.erase! if old_group.valid?
+      work = lambda do
+        model.start_operation("Move #{@name}", true) if start_operation
+        begin
+          old_group = entity(model)
+          world = old_group ? world_transformation(model) : Geom::Transformation.new
+          @container_id = target&.id
+          @project_id = nil if target # nested containers take the project of their root
+          create_sketchup_group(model, transformation: parent_world_transformation(model).inverse * world)
+          # The new group has the same world placement, so children keep theirs.
+          children.each { |child| child.reparent(self, start_operation: false) }
+          if old_group
+            old_group.erase! if old_group.valid?
+          end
+          model.commit_operation if start_operation
+        rescue StandardError
+          model.abort_operation if start_operation
+          restore_placement_state(state)
+          raise
         end
-        model.commit_operation if start_operation
-      rescue StandardError
-        model.abort_operation if start_operation
-        restore_placement_state(state)
-        raise
       end
+
+      start_operation ? EditContext.with_container_closed(model, self, &work) : work.call
     end
 
     def erase(start_operation: true)
       model = Sketchup.active_model
+      if start_operation
+        group = entity(model)
+        EditContext.exit_if_inside(model, group) if group
+      end
       model.start_operation("Delete #{@name}", true) if start_operation
       begin
         erase_entity(model)
@@ -165,21 +173,29 @@ module SketchupLink
 
       previous = [@name, @color]
       model = Sketchup.active_model
-      model.start_operation("Update #{@name}", true)
-      begin
-        @name = properties['name'] if properties.key?('name')
-        @color = normalize_color(properties['color']) if properties.key?('color')
-        group = entity(model)
-        if group
-          group.name = @name
-          save_attributes(group)
+      work = lambda do
+        model.start_operation("Update #{@name}", true)
+        begin
+          @name = properties['name'] if properties.key?('name')
+          @color = normalize_color(properties['color']) if properties.key?('color')
+          group = entity(model)
+          if group
+            group.name = @name
+            save_attributes(group)
+          end
+          refresh_panel_colors(model) if properties.key?('color')
+          model.commit_operation
+        rescue StandardError
+          model.abort_operation
+          @name, @color = previous
+          raise
         end
-        refresh_panel_colors(model) if properties.key?('color')
-        model.commit_operation
-      rescue StandardError
-        model.abort_operation
-        @name, @color = previous
-        raise
+      end
+
+      if properties.key?('color')
+        EditContext.with_container_closed(model, self, &work)
+      else
+        work.call
       end
     end
 

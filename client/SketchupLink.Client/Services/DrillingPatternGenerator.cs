@@ -78,7 +78,7 @@ public static class DrillingPatternGenerator
         // optionally create the companion Ø8x34 edge entry drilling on the reference edge (1..4).
         if (preset == "rastex15_cam" && request.CreatePairedEdgeDrilling == true)
         {
-            var refEdge = request.ReferenceEdge ?? PanelFaces.FrontEdge;
+            var refEdge = request.ReferenceEdge ?? PanelFaces.W1;
             if (!PanelFaces.IsEdge(refEdge))
             {
                 throw new ArgumentException("reference_edge must be 1..4 when creating a paired edge drilling.");
@@ -210,7 +210,7 @@ public static class DrillingPatternGenerator
         }
         else
         {
-            var refEdge = request.ReferenceEdge ?? PanelFaces.FrontEdge;
+            var refEdge = request.ReferenceEdge ?? PanelFaces.W1;
             if (!PanelFaces.IsEdge(refEdge))
             {
                 throw new ArgumentException("reference_edge must be 1 (Ш1), 2 (Ш2), 3 (В1) or 4 (В2).");
@@ -226,27 +226,27 @@ public static class DrillingPatternGenerator
 
             switch (refEdge)
             {
-                case PanelFaces.FrontEdge: // parallel to Ш1 (-Y), at y = edgeOffset, u = 0..W
+                case PanelFaces.W1: // parallel to face 1 (Ш1, -Y), at y = edgeOffset, u = 0..W
                     spanLength = panel.WidthMm;
                     line = new DrillingLine(0, Round(edgeOffset), Round(panel.WidthMm), Round(edgeOffset));
                     pointAt = s => (Round(s), Round(edgeOffset));
                     break;
-                case PanelFaces.BackEdge: // parallel to Ш2 (+Y), at y = H - edgeOffset, u = 0..W
+                case PanelFaces.W2: // parallel to face 2 (Ш2, +Y), at y = H - edgeOffset, u = 0..W
                     spanLength = panel.WidthMm;
-                    var yBack = panel.HeightMm - edgeOffset;
-                    line = new DrillingLine(0, Round(yBack), Round(panel.WidthMm), Round(yBack));
-                    pointAt = s => (Round(s), Round(yBack));
+                    var yW2 = panel.HeightMm - edgeOffset;
+                    line = new DrillingLine(0, Round(yW2), Round(panel.WidthMm), Round(yW2));
+                    pointAt = s => (Round(s), Round(yW2));
                     break;
-                case PanelFaces.LeftEdge: // parallel to В1 (-X), at x = edgeOffset, v = 0..H
+                case PanelFaces.H1: // parallel to face 3 (В1, -X), at x = edgeOffset, v = 0..H
                     spanLength = panel.HeightMm;
                     line = new DrillingLine(Round(edgeOffset), 0, Round(edgeOffset), Round(panel.HeightMm));
                     pointAt = s => (Round(edgeOffset), Round(s));
                     break;
-                case PanelFaces.RightEdge: // parallel to В2 (+X), at x = W - edgeOffset, v = 0..H
+                case PanelFaces.H2: // parallel to face 4 (В2, +X), at x = W - edgeOffset, v = 0..H
                     spanLength = panel.HeightMm;
-                    var xRight = panel.WidthMm - edgeOffset;
-                    line = new DrillingLine(Round(xRight), 0, Round(xRight), Round(panel.HeightMm));
-                    pointAt = s => (Round(xRight), Round(s));
+                    var xH2 = panel.WidthMm - edgeOffset;
+                    line = new DrillingLine(Round(xH2), 0, Round(xH2), Round(panel.HeightMm));
+                    pointAt = s => (Round(xH2), Round(s));
                     break;
                 default:
                     throw new ArgumentException($"Invalid reference_edge: {refEdge}.");
