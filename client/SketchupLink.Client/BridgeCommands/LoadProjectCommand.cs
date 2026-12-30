@@ -25,7 +25,8 @@ public sealed class LoadProjectCommand(ProjectResponse project)
             project.Id,
             project.Name,
             project.PanelContainers.Select(ToPayload).ToArray(),
-            project.Drillings.Select(ToDrilling).ToArray());
+            project.Drillings.Select(ToDrilling).ToArray(),
+            project.Cutouts.Select(ToCutout).ToArray());
 
         var response = await session.SendRequestAsync<LoadProjectResponse>(
             new LoadProjectRequest("load_project", payload),
@@ -63,7 +64,21 @@ public sealed class LoadProjectCommand(ProjectResponse project)
             drilling.Applied,
             drilling.Position,
             drilling.Line,
-            drilling.Holes);
+            drilling.Holes,
+            drilling.ReferenceEdge,
+            drilling.EdgeOffsetMm);
+
+    private static Cutout ToCutout(CutoutResponse cutout) =>
+        new(
+            cutout.Id,
+            cutout.PanelId,
+            cutout.Name,
+            cutout.FaceNumber,
+            cutout.ReferenceEdge,
+            cutout.Preset,
+            cutout.Applied,
+            cutout.Position,
+            cutout.Shapes);
 
     private sealed record LoadProjectRequest(
         [property: JsonPropertyName("command")] string Command,
@@ -73,7 +88,8 @@ public sealed class LoadProjectCommand(ProjectResponse project)
         [property: JsonPropertyName("id")] string Id,
         [property: JsonPropertyName("name")] string Name,
         [property: JsonPropertyName("panel_containers")] IReadOnlyList<ContainerPayload> PanelContainers,
-        [property: JsonPropertyName("drillings")] IReadOnlyList<Drilling> Drillings);
+        [property: JsonPropertyName("drillings")] IReadOnlyList<Drilling> Drillings,
+        [property: JsonPropertyName("cutouts")] IReadOnlyList<Cutout> Cutouts);
 
     private sealed record ContainerPayload(
         [property: JsonPropertyName("id")] string Id,

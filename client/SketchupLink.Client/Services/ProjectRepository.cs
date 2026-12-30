@@ -27,7 +27,11 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         var projects = await QueryProjects(db).ToListAsync(cancellationToken);
         var drillingsByProject = await LoadDrillingsByProjectAsync(db, projects, cancellationToken);
-        return projects.Select(project => Map(project, drillingsByProject.GetValueOrDefault(project.Id, []))).ToArray();
+        var cutoutsByProject = await LoadCutoutsByProjectAsync(db, projects, cancellationToken);
+        return projects.Select(project => Map(
+            project,
+            drillingsByProject.GetValueOrDefault(project.Id, []),
+            cutoutsByProject.GetValueOrDefault(project.Id, []))).ToArray();
     }
 
     public async Task<IReadOnlyList<ProjectResponse>> GetAsync(
@@ -39,7 +43,11 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             .Where(project => ids.Contains(project.Id))
             .ToListAsync(cancellationToken);
         var drillingsByProject = await LoadDrillingsByProjectAsync(db, projects, cancellationToken);
-        return projects.Select(project => Map(project, drillingsByProject.GetValueOrDefault(project.Id, []))).ToArray();
+        var cutoutsByProject = await LoadCutoutsByProjectAsync(db, projects, cancellationToken);
+        return projects.Select(project => Map(
+            project,
+            drillingsByProject.GetValueOrDefault(project.Id, []),
+            cutoutsByProject.GetValueOrDefault(project.Id, []))).ToArray();
     }
 
     public async Task<ProjectResponse> CreateAsync(string name, CancellationToken cancellationToken)
@@ -55,7 +63,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         };
         db.Projects.Add(project);
         await db.SaveChangesAsync(cancellationToken);
-        return Map(project, []);
+        return Map(project, [], []);
     }
 
     public async Task<bool> DeleteAsync(string id, CancellationToken cancellationToken)
@@ -221,7 +229,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async Task UpdatePanelFacesAsync(
+    public async Task<bool> UpdatePanelFacesAsync(
         string projectId,
         string containerId,
         string panelId,
@@ -231,26 +239,85 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
 
-        var facesJson = PanelFaces.Serialize(faces);
-        var now = DateTimeOffset.UtcNow;
-        var updated = await db.Panels
-            .Where(item => item.Id == panelId && item.ContainerId == containerId && item.Container!.ProjectId == projectId)
-            .ExecuteUpdateAsync(setters => setters
-                .SetProperty(item => item.FacesJson, facesJson)
-                .SetProperty(item => item.UpdatedAt, now),
+        var panel = await db.Panels
+            .FirstOrDefaultAsync(
+                item => item.Id == panelId && item.ContainerId == containerId && item.Container!.ProjectId == projectId,
                 cancellationToken);
 
-        if (updated == 0)
+        if (panel is null)
         {
             await EnsureProjectAsync(db, projectId, cancellationToken);
             throw new PanelNotFoundException(projectId, containerId, panelId);
         }
 
+        var oldFaces = PanelFaces.Deserialize(panel.FacesJson);
+        var normalizedFaces = PanelFaces.NormalizeFaces(faces);
+        var now = DateTimeOffset.UtcNow;
+
+        panel.FacesJson = PanelFaces.Serialize(normalizedFaces);
+        panel.UpdatedAt = now;
+
+        var featuresTransformed = false;
+        if (PanelFaces.BaseFacesChanged(oldFaces, normalizedFaces))
+        {
+            var drillings = await db.Drillings
+                .Where(d => d.PanelId == panelId)
+                .ToListAsync(cancellationToken);
+
+            foreach (var d in drillings)
+            {
+                var line = new DrillingLine(d.LineStartUMm, d.LineStartVMm, d.LineEndUMm, d.LineEndVMm);
+                var holes = JsonSerializer.Deserialize<List<DrillingHole>>(d.HolesJson, HolesJsonOptions) ?? [];
+                var (newLine, newHoles, newRefEdge, newEdgeOffset) = PanelFaces.TransformDrillingForBaseChange(
+                    panel.WidthMm,
+                    panel.HeightMm,
+                    panel.ThicknessMm,
+                    oldFaces,
+                    normalizedFaces,
+                    d.FaceNumber,
+                    line,
+                    holes);
+
+                d.LineStartUMm = newLine.StartUMm;
+                d.LineStartVMm = newLine.StartVMm;
+                d.LineEndUMm = newLine.EndUMm;
+                d.LineEndVMm = newLine.EndVMm;
+                d.HolesJson = JsonSerializer.Serialize(newHoles, HolesJsonOptions);
+                d.ReferenceEdge = newRefEdge;
+                d.EdgeOffsetMm = newEdgeOffset;
+                d.UpdatedAt = now;
+            }
+
+            var cutouts = await db.Cutouts
+                .Where(c => c.PanelId == panelId)
+                .ToListAsync(cancellationToken);
+
+            foreach (var c in cutouts)
+            {
+                var shapes = JsonSerializer.Deserialize<List<CutoutShape>>(c.ShapesJson, HolesJsonOptions) ?? [];
+                var newShapes = PanelFaces.TransformCutoutShapesForBaseChange(
+                    panel.WidthMm,
+                    panel.HeightMm,
+                    panel.ThicknessMm,
+                    oldFaces,
+                    normalizedFaces,
+                    c.FaceNumber,
+                    shapes);
+
+                c.ShapesJson = JsonSerializer.Serialize(newShapes, HolesJsonOptions);
+                c.UpdatedAt = now;
+            }
+
+            featuresTransformed = drillings.Count > 0 || cutouts.Count > 0;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
         await db.Projects
             .Where(item => item.Id == projectId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, now), cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
+        return featuresTransformed;
     }
 
     public async Task UpdatePanelPlacementAsync(
@@ -327,6 +394,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                     ? item.Name[..SketchupLinkDbContext.NameMaxLength]
                     : item.Name,
                 FaceNumber = item.FaceNumber,
+                ReferenceEdge = item.ReferenceEdge,
+                EdgeOffsetMm = item.EdgeOffsetMm,
                 Preset = item.Preset,
                 Applied = applied,
                 LineStartUMm = item.Line.StartUMm,
@@ -346,7 +415,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
 
-        return entities.Select(MapDrilling).ToArray();
+        return entities.Select(e => MapDrilling(e)).ToArray();
     }
 
     public async Task<DrillingResponse> UpdateDrillingAsync(
@@ -357,6 +426,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         string preset,
         DrillingLine line,
         IReadOnlyList<DrillingHole> holes,
+        int? referenceEdge,
+        double? edgeOffsetMm,
         CancellationToken cancellationToken)
     {
         await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
@@ -375,6 +446,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             ? name[..SketchupLinkDbContext.NameMaxLength]
             : name;
         entity.FaceNumber = faceNumber;
+        entity.ReferenceEdge = referenceEdge;
+        entity.EdgeOffsetMm = edgeOffsetMm;
         entity.Preset = preset;
         entity.LineStartUMm = line.StartUMm;
         entity.LineStartVMm = line.StartVMm;
@@ -525,6 +598,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                 Position = src.Position,
                 Name = src.Name,
                 FaceNumber = src.FaceNumber,
+                ReferenceEdge = src.ReferenceEdge,
+                EdgeOffsetMm = src.EdgeOffsetMm,
                 Preset = src.Preset,
                 Applied = src.Applied,
                 LineStartUMm = src.LineStartUMm,
@@ -541,6 +616,362 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             .Where(p => p.Id == projectId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<CutoutResponse> AddCutoutAsync(
+        string projectId,
+        string panelId,
+        CutoutPatternGenerator.GeneratedCutout item,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelExists = await db.Panels
+            .AnyAsync(p => p.Id == panelId && p.Container!.ProjectId == projectId, cancellationToken);
+        if (!panelExists)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelNotFoundException(projectId, "", panelId);
+        }
+
+        var nextPosition = await db.Cutouts
+            .Where(c => c.PanelId == panelId)
+            .Select(c => (int?)c.Position)
+            .MaxAsync(cancellationToken) ?? -1;
+
+        var now = DateTimeOffset.UtcNow;
+        var entity = new CutoutEntity
+        {
+            Id = $"cutout-{Guid.NewGuid():N}"[..23],
+            PanelId = panelId,
+            Position = nextPosition + 1,
+            Name = item.Name.Length > SketchupLinkDbContext.NameMaxLength
+                ? item.Name[..SketchupLinkDbContext.NameMaxLength]
+                : item.Name,
+            FaceNumber = item.FaceNumber,
+            ReferenceEdge = item.ReferenceEdge,
+            Preset = item.Preset,
+            Applied = applied,
+            ShapesJson = JsonSerializer.Serialize(item.Shapes, HolesJsonOptions),
+            UpdatedAt = now
+        };
+        db.Cutouts.Add(entity);
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return MapCutout(entity);
+    }
+
+    public async Task<CutoutResponse> UpdateCutoutAsync(
+        string projectId,
+        string cutoutId,
+        string name,
+        int faceNumber,
+        int referenceEdge,
+        string preset,
+        IReadOnlyList<CutoutShape> shapes,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var entity = await db.Cutouts
+            .FirstOrDefaultAsync(c => c.Id == cutoutId && c.Panel!.Container!.ProjectId == projectId, cancellationToken);
+        if (entity is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new CutoutNotFoundException(projectId, cutoutId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        entity.Name = name.Length > SketchupLinkDbContext.NameMaxLength
+            ? name[..SketchupLinkDbContext.NameMaxLength]
+            : name;
+        entity.FaceNumber = faceNumber;
+        entity.ReferenceEdge = referenceEdge;
+        entity.Preset = preset;
+        entity.ShapesJson = JsonSerializer.Serialize(shapes, HolesJsonOptions);
+        entity.UpdatedAt = now;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return MapCutout(entity);
+    }
+
+    public async Task<string> SetCutoutAppliedAsync(
+        string projectId,
+        string cutoutId,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var entity = await db.Cutouts
+            .FirstOrDefaultAsync(c => c.Id == cutoutId && c.Panel!.Container!.ProjectId == projectId, cancellationToken);
+        if (entity is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new CutoutNotFoundException(projectId, cutoutId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        entity.Applied = applied;
+        entity.UpdatedAt = now;
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return entity.PanelId;
+    }
+
+    public async Task SetPanelCutoutsAppliedAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelExists = await db.Panels
+            .AnyAsync(p => p.Id == panelId && p.Container!.ProjectId == projectId, cancellationToken);
+        if (!panelExists)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelNotFoundException(projectId, "", panelId);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await db.Cutouts
+            .Where(c => c.PanelId == panelId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(c => c.Applied, applied)
+                .SetProperty(c => c.UpdatedAt, now),
+                cancellationToken);
+
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<string> DeleteCutoutAsync(
+        string projectId,
+        string cutoutId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var panelId = await db.Cutouts
+            .Where(c => c.Id == cutoutId && c.Panel!.Container!.ProjectId == projectId)
+            .Select(c => c.PanelId)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (panelId is null)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new CutoutNotFoundException(projectId, cutoutId);
+        }
+
+        await db.Cutouts
+            .Where(c => c.Id == cutoutId)
+            .ExecuteDeleteAsync(cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return panelId;
+    }
+
+    public async Task CopyPanelCutoutsAsync(
+        string projectId,
+        IReadOnlyDictionary<string, string> panelIdMap,
+        CancellationToken cancellationToken)
+    {
+        if (panelIdMap.Count == 0)
+        {
+            return;
+        }
+
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var sourceIds = panelIdMap.Keys.ToArray();
+        var sources = await db.Cutouts
+            .AsNoTracking()
+            .Where(c => sourceIds.Contains(c.PanelId))
+            .OrderBy(c => c.Position)
+            .ThenBy(c => c.Id)
+            .ToListAsync(cancellationToken);
+
+        if (sources.Count == 0)
+        {
+            return;
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var src in sources)
+        {
+            if (!panelIdMap.TryGetValue(src.PanelId, out var targetPanelId))
+            {
+                continue;
+            }
+            db.Cutouts.Add(new CutoutEntity
+            {
+                Id = $"cutout-{Guid.NewGuid():N}"[..23],
+                PanelId = targetPanelId,
+                Position = src.Position,
+                Name = src.Name,
+                FaceNumber = src.FaceNumber,
+                ReferenceEdge = src.ReferenceEdge,
+                Preset = src.Preset,
+                Applied = src.Applied,
+                ShapesJson = src.ShapesJson,
+                UpdatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        await db.Projects
+            .Where(p => p.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.UpdatedAt, now), cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<LayoutDrawingSummaryResponse>> GetLayoutDrawingsAsync(
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await EnsureProjectAsync(db, projectId, cancellationToken);
+
+        return await db.LayoutDrawings
+            .AsNoTracking()
+            .Where(d => d.ProjectId == projectId)
+            .OrderByDescending(d => d.CreatedAt)
+            .ThenByDescending(d => d.Id)
+            .Select(d => new LayoutDrawingSummaryResponse(
+                d.Id,
+                d.ProjectId,
+                d.Name,
+                d.FileName,
+                d.PageFormat,
+                d.PageCount,
+                d.UniquePanelCount,
+                d.TotalPanelCount,
+                d.TotalHoleCount,
+                d.SizeBytes,
+                d.CreatedAt,
+                d.UpdatedAt))
+            .ToArrayAsync(cancellationToken);
+    }
+
+    public async Task<LayoutDrawingSummaryResponse> SaveLayoutDrawingAsync(
+        string projectId,
+        string name,
+        string fileName,
+        string pageFormat,
+        int pageCount,
+        int uniquePanelCount,
+        int totalPanelCount,
+        int totalHoleCount,
+        byte[] content,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+        await EnsureProjectAsync(db, projectId, cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        var drawingId = $"layout-{Guid.NewGuid():N}"[..23];
+        var entity = new LayoutDrawingEntity
+        {
+            Id = drawingId,
+            ProjectId = projectId,
+            Name = name.Length > SketchupLinkDbContext.NameMaxLength
+                ? name[..SketchupLinkDbContext.NameMaxLength]
+                : name,
+            FileName = fileName.Length > 260 ? fileName[..260] : fileName,
+            PageFormat = pageFormat,
+            PageCount = pageCount,
+            UniquePanelCount = uniquePanelCount,
+            TotalPanelCount = totalPanelCount,
+            TotalHoleCount = totalHoleCount,
+            SizeBytes = content.Length,
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+        var contentEntity = new LayoutDrawingContentEntity
+        {
+            LayoutDrawingId = drawingId,
+            Content = content
+        };
+
+        db.LayoutDrawings.Add(entity);
+        db.LayoutDrawingContents.Add(contentEntity);
+        await db.SaveChangesAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return new LayoutDrawingSummaryResponse(
+            entity.Id,
+            entity.ProjectId,
+            entity.Name,
+            entity.FileName,
+            entity.PageFormat,
+            entity.PageCount,
+            entity.UniquePanelCount,
+            entity.TotalPanelCount,
+            entity.TotalHoleCount,
+            entity.SizeBytes,
+            entity.CreatedAt,
+            entity.UpdatedAt);
+    }
+
+    public async Task<LayoutDrawingBinary?> GetLayoutDrawingContentAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        return await db.LayoutDrawingContents
+            .AsNoTracking()
+            .Where(c => c.LayoutDrawingId == drawingId && c.LayoutDrawing!.ProjectId == projectId)
+            .Select(c => new LayoutDrawingBinary(
+                c.LayoutDrawingId,
+                c.LayoutDrawing!.Name,
+                c.LayoutDrawing.FileName,
+                c.Content))
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+
+    public async Task<bool> DeleteLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        var deleted = await db.LayoutDrawings
+            .Where(d => d.Id == drawingId && d.ProjectId == projectId)
+            .ExecuteDeleteAsync(cancellationToken);
+        return deleted > 0;
     }
 
     public async Task<AppliedChanges> ApplyChangesAsync(
@@ -1061,6 +1492,69 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         IReadOnlyList<ProjectEntity> projects,
         CancellationToken cancellationToken)
     {
+        var panelInfo = new Dictionary<string, (string ProjectId, IReadOnlyList<PanelFace> Faces)>(StringComparer.Ordinal);
+        foreach (var project in projects)
+        {
+            foreach (var container in project.PanelContainers)
+            {
+                foreach (var panel in container.Panels)
+                {
+                    panelInfo[panel.Id] = (project.Id, PanelFaces.Deserialize(panel.FacesJson));
+                }
+            }
+        }
+
+        if (panelInfo.Count == 0)
+        {
+            return new Dictionary<string, IReadOnlyList<DrillingResponse>>(StringComparer.Ordinal);
+        }
+
+        var panelIds = panelInfo.Keys.ToArray();
+        var rows = await db.Drillings
+            .AsNoTracking()
+            .Where(d => panelIds.Contains(d.PanelId))
+            .OrderBy(d => d.PanelId)
+            .ThenBy(d => d.Position)
+            .ThenBy(d => d.Id)
+            .ToListAsync(cancellationToken);
+
+        return rows
+            .GroupBy(d => panelInfo[d.PanelId].ProjectId, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => (IReadOnlyList<DrillingResponse>)group
+                    .Select(d => MapDrilling(d, panelInfo[d.PanelId].Faces))
+                    .ToArray(),
+                StringComparer.Ordinal);
+    }
+
+    private static DrillingResponse MapDrilling(DrillingEntity entity, IReadOnlyList<PanelFace>? panelFaces = null)
+    {
+        var holes = JsonSerializer.Deserialize<List<DrillingHole>>(entity.HolesJson, HolesJsonOptions) ?? [];
+        var line = new DrillingLine(entity.LineStartUMm, entity.LineStartVMm, entity.LineEndUMm, entity.LineEndVMm);
+        var (refEdge, edgeOffset) = panelFaces is not null
+            ? PanelFaces.NormalizeFlatDrillingBaseReference(panelFaces, entity.FaceNumber, line)
+            : (entity.ReferenceEdge, entity.EdgeOffsetMm);
+
+        return new DrillingResponse(
+            entity.Id,
+            entity.PanelId,
+            entity.Name,
+            entity.FaceNumber,
+            entity.Preset,
+            entity.Applied,
+            entity.Position,
+            line,
+            holes,
+            refEdge,
+            edgeOffset);
+    }
+
+    private static async Task<Dictionary<string, IReadOnlyList<CutoutResponse>>> LoadCutoutsByProjectAsync(
+        SketchupLinkDbContext db,
+        IReadOnlyList<ProjectEntity> projects,
+        CancellationToken cancellationToken)
+    {
         var panelToProject = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var project in projects)
         {
@@ -1075,42 +1569,47 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
 
         if (panelToProject.Count == 0)
         {
-            return new Dictionary<string, IReadOnlyList<DrillingResponse>>(StringComparer.Ordinal);
+            return new Dictionary<string, IReadOnlyList<CutoutResponse>>(StringComparer.Ordinal);
         }
 
         var panelIds = panelToProject.Keys.ToArray();
-        var rows = await db.Drillings
+        var rows = await db.Cutouts
             .AsNoTracking()
-            .Where(d => panelIds.Contains(d.PanelId))
-            .OrderBy(d => d.PanelId)
-            .ThenBy(d => d.Position)
-            .ThenBy(d => d.Id)
+            .Where(c => panelIds.Contains(c.PanelId))
+            .OrderBy(c => c.PanelId)
+            .ThenBy(c => c.Position)
+            .ThenBy(c => c.Id)
             .ToListAsync(cancellationToken);
 
         return rows
-            .GroupBy(d => panelToProject[d.PanelId], StringComparer.Ordinal)
+            .GroupBy(c => panelToProject[c.PanelId], StringComparer.Ordinal)
             .ToDictionary(
                 group => group.Key,
-                group => (IReadOnlyList<DrillingResponse>)group.Select(MapDrilling).ToArray(),
+                group => (IReadOnlyList<CutoutResponse>)group
+                    .Select(MapCutout)
+                    .ToArray(),
                 StringComparer.Ordinal);
     }
 
-    private static DrillingResponse MapDrilling(DrillingEntity entity)
+    private static CutoutResponse MapCutout(CutoutEntity entity)
     {
-        var holes = JsonSerializer.Deserialize<List<DrillingHole>>(entity.HolesJson, HolesJsonOptions) ?? [];
-        return new DrillingResponse(
+        var shapes = JsonSerializer.Deserialize<List<CutoutShape>>(entity.ShapesJson, HolesJsonOptions) ?? [];
+        return new CutoutResponse(
             entity.Id,
             entity.PanelId,
             entity.Name,
             entity.FaceNumber,
+            entity.ReferenceEdge,
             entity.Preset,
             entity.Applied,
             entity.Position,
-            new DrillingLine(entity.LineStartUMm, entity.LineStartVMm, entity.LineEndUMm, entity.LineEndVMm),
-            holes);
+            shapes);
     }
 
-    private static ProjectResponse Map(ProjectEntity project, IReadOnlyList<DrillingResponse> drillings)
+    private static ProjectResponse Map(
+        ProjectEntity project,
+        IReadOnlyList<DrillingResponse> drillings,
+        IReadOnlyList<CutoutResponse> cutouts)
     {
         var children = project.PanelContainers
             .ToLookup(container => container.ParentContainerId ?? string.Empty, StringComparer.Ordinal);
@@ -1149,7 +1648,8 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             project.CreatedAt,
             project.UpdatedAt,
             MapLevel(string.Empty, 1),
-            drillings);
+            drillings,
+            cutouts);
     }
 
     #endregion

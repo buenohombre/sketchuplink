@@ -10,6 +10,7 @@ require_relative 'su_link/edit_context'
 require_relative 'su_link/objects/base_object'
 require_relative 'su_link/objects/panel_face'
 require_relative 'su_link/objects/drilling'
+require_relative 'su_link/objects/cutout'
 require_relative 'su_link/objects/panel'
 require_relative 'su_link/objects/panel_container'
 require_relative 'su_link/object_registry'
@@ -38,6 +39,8 @@ require_relative 'su_link/commands/set_object_visibility'
 require_relative 'su_link/commands/copy_project_panel_container'
 require_relative 'su_link/commands/rotate_panel'
 require_relative 'su_link/commands/sync_panel_drillings'
+require_relative 'su_link/commands/sync_panel_cutouts'
+require_relative 'su_link/commands/export_layout_drawing'
 
 module SketchupLink
   DEFAULT_WIDTH_MM = 600
@@ -73,7 +76,9 @@ module SketchupLink
     'set_object_visibility' => Commands::SetObjectVisibility,
     'copy_project_panel_container' => Commands::CopyProjectPanelContainer,
     'rotate_panel' => Commands::RotatePanel,
-    'sync_panel_drillings' => Commands::SyncPanelDrillings
+    'sync_panel_drillings' => Commands::SyncPanelDrillings,
+    'sync_panel_cutouts' => Commands::SyncPanelCutouts,
+    'export_layout_drawing' => Commands::ExportLayoutDrawing
   }.freeze
 
   @request_queue ||= Queue.new

@@ -13,7 +13,8 @@ module SketchupLink
   class Drilling
     VALID_FACES = (1..6).freeze
 
-    attr_accessor :id, :panel_id, :name, :face_number, :preset, :applied, :position, :line, :holes
+    attr_accessor :id, :panel_id, :name, :face_number, :reference_edge, :edge_offset_mm,
+                  :preset, :applied, :position, :line, :holes
 
     def self.from_hash(data)
       raise ArgumentError, 'Drilling data must be a Hash.' unless data.is_a?(Hash)
@@ -24,12 +25,16 @@ module SketchupLink
       raise ArgumentError, 'Drilling holes must be an Array.' unless holes_raw.is_a?(Array)
 
       holes = holes_raw.map { |hole| normalize_hole(hole) }
+      ref_raw = data.key?('reference_edge') ? data['reference_edge'] : data[:reference_edge]
+      offset_raw = data.key?('edge_offset_mm') ? data['edge_offset_mm'] : data[:edge_offset_mm]
 
       new(
         id: (data['id'] || data[:id]).to_s,
         panel_id: (data['panel_id'] || data[:panel_id]).to_s,
         name: (data['name'] || data[:name] || 'Присадка').to_s,
         face_number: (data['face_number'] || data[:face_number]).to_i,
+        reference_edge: ref_raw.nil? ? nil : ref_raw.to_i,
+        edge_offset_mm: offset_raw.nil? ? nil : finite_number!(offset_raw, 'edge_offset_mm'),
         preset: (data['preset'] || data[:preset] || 'custom').to_s,
         applied: !!(data.key?('applied') ? data['applied'] : data[:applied]),
         position: (data['position'] || data[:position] || 0).to_i,
@@ -111,17 +116,23 @@ module SketchupLink
     end
 
     def initialize(id:, panel_id:, face_number:, name: 'Присадка', preset: 'custom',
+                   reference_edge: nil, edge_offset_mm: nil,
                    applied: false, position: 0, line: nil, holes: [])
       raise ArgumentError, 'Drilling id is required.' if id.nil? || id.empty?
       raise ArgumentError, 'Drilling panel_id is required.' if panel_id.nil? || panel_id.empty?
       unless VALID_FACES.include?(face_number)
         raise ArgumentError, "face_number must be between 1 and 6 (got #{face_number.inspect})."
       end
+      if !reference_edge.nil? && !(1..4).include?(reference_edge.to_i)
+        raise ArgumentError, "reference_edge must be between 1 and 4 (got #{reference_edge.inspect})."
+      end
 
       @id = id
       @panel_id = panel_id
       @name = name
       @face_number = face_number
+      @reference_edge = reference_edge.nil? ? nil : reference_edge.to_i
+      @edge_offset_mm = edge_offset_mm.nil? ? nil : edge_offset_mm.to_f.round(4)
       @preset = preset
       @applied = !!applied
       @position = position.to_i
@@ -165,6 +176,8 @@ module SketchupLink
         panel_id: @panel_id,
         name: @name,
         face_number: @face_number,
+        reference_edge: @reference_edge,
+        edge_offset_mm: @edge_offset_mm,
         preset: @preset,
         applied: @applied,
         position: @position,

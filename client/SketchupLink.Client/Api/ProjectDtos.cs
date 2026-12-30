@@ -19,14 +19,15 @@ public sealed record ProjectPropertiesResponse(
 /// <summary>Projects returned by the list endpoint.</summary>
 public sealed record ProjectListResponse(IReadOnlyList<ProjectSummaryResponse> Items);
 
-/// <summary>A project with its tree of PanelContainers and separately stored Drillings.</summary>
+/// <summary>A project with its tree of PanelContainers and separately stored Drillings and Cutouts.</summary>
 public sealed record ProjectResponse(
     string Id,
     string Name,
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     IReadOnlyList<PanelContainerResponse> PanelContainers,
-    IReadOnlyList<DrillingResponse> Drillings)
+    IReadOnlyList<DrillingResponse> Drillings,
+    IReadOnlyList<CutoutResponse> Cutouts)
 {
     /// <summary>All containers of the project, depth first.</summary>
     public IEnumerable<PanelContainerResponse> AllContainers() =>
@@ -62,7 +63,25 @@ public sealed record DrillingResponse(
     bool Applied,
     int Position,
     DrillingLine Line,
-    IReadOnlyList<DrillingHole> Holes);
+    IReadOnlyList<DrillingHole> Holes,
+    int? ReferenceEdge = null,
+    double? EdgeOffsetMm = null);
+
+/// <summary>
+/// A through-cutout layout ("вырез": скругления, пазы, выпилы) stored separately from <see cref="PanelResponse"/>,
+/// referencing its target panel by <see cref="PanelId"/>, a numbered face (1..6) for the drawing,
+/// and an adjacent base reference face (1..6).
+/// </summary>
+public sealed record CutoutResponse(
+    string Id,
+    string PanelId,
+    string Name,
+    int FaceNumber,
+    int ReferenceEdge,
+    string Preset,
+    bool Applied,
+    int Position,
+    IReadOnlyList<CutoutShape> Shapes);
 
 /// <summary>
 /// A saved PanelContainer with its panels and nested containers. <c>Transformation</c> is the
@@ -127,8 +146,10 @@ public sealed record ChangeProjectPropertiesRequest(string Name);
 
 public sealed record ChangePanelContainerPropertiesRequest(string Name);
 
-/// <summary>Edge banding updates for one or more numbered panel faces (1..4 edges; null removes banding).</summary>
-public sealed record UpdatePanelFacesRequest(IReadOnlyList<PanelFaceEdgeUpdate> Faces);
+/// <summary>Edge banding and/or base datum face updates for a panel's numbered faces (1..6).</summary>
+public sealed record UpdatePanelFacesRequest(
+    IReadOnlyList<PanelFaceEdgeUpdate>? Faces = null,
+    IReadOnlyList<int>? BaseFaces = null);
 
 /// <summary>Rotates a panel around one of the parent container's axes (<c>x</c>, <c>y</c> or <c>z</c>).</summary>
 public sealed record RotatePanelRequest(string Axis, double AngleDeg = 90);
@@ -174,6 +195,80 @@ public sealed record UpdateDrillingRequest(
     int FaceNumber,
     string Preset,
     DrillingLine Line,
-    IReadOnlyList<DrillingHole> Holes);
+    IReadOnlyList<DrillingHole> Holes,
+    int? ReferenceEdge = null,
+    double? EdgeOffsetMm = null);
 
 public sealed record ApplyDrillingRequest(bool Applied = true);
+
+/// <summary>
+/// Creates a through-cutout layout ("вырез") referencing a panel, a numbered face (1..6) where the
+/// cutout drawing is placed, and an adjacent base reference face (1..6), either from a preset
+/// (corner_fillet, edge_fillets, all_corners_fillet, edge_notch, corner_notch, inner_rect, inner_circle)
+/// or with explicit functional shapes.
+/// </summary>
+public sealed record CreateCutoutRequest(
+    string PanelId,
+    int FaceNumber,
+    int? ReferenceEdge = null,
+    string? Preset = "edge_notch",
+    string? Name = null,
+    string? Corner = null,
+    string? PositionMode = null,
+    double? OffsetMm = null,
+    double? EdgeOffsetMm = null,
+    double? WidthMm = null,
+    double? DepthMm = null,
+    double? RadiusMm = null,
+    double? CornerRadiusMm = null,
+    int? Segments = null,
+    bool? ApplyImmediately = null,
+    IReadOnlyList<CutoutShape>? Shapes = null,
+    bool? SyncSketchup = null);
+
+public sealed record CreateCutoutResult(
+    ProjectResponse Project,
+    CutoutResponse Created);
+
+public sealed record UpdateCutoutRequest(
+    string Name,
+    int FaceNumber,
+    int ReferenceEdge,
+    string Preset,
+    IReadOnlyList<CutoutShape> Shapes);
+
+public sealed record ApplyCutoutRequest(bool Applied = true);
+
+/// <summary>Metadata of a LayOut (.layout) drawing stored in PostgreSQL.</summary>
+public sealed record LayoutDrawingSummaryResponse(
+    string Id,
+    string ProjectId,
+    string Name,
+    string FileName,
+    string PageFormat,
+    int PageCount,
+    int UniquePanelCount,
+    int TotalPanelCount,
+    int TotalHoleCount,
+    int SizeBytes,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt);
+
+public sealed record LayoutDrawingListResponse(IReadOnlyList<LayoutDrawingSummaryResponse> Items);
+
+public sealed record GenerateLayoutDrawingRequest(
+    string? Name = null,
+    string? ContainerId = null,
+    bool OpenInLayout = true);
+
+public sealed record GenerateLayoutDrawingResult(
+    LayoutDrawingSummaryResponse Drawing,
+    [property: System.Text.Json.Serialization.JsonPropertyName("has_3d_view")] bool Has3dView,
+    bool OpenedInLayout,
+    string? LocalFilePath);
+
+public sealed record OpenLayoutDrawingResult(
+    string DrawingId,
+    string FileName,
+    string FilePath,
+    bool Launched);

@@ -26,6 +26,34 @@ namespace SketchupLink.Client.Data.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "layout_drawings",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    project_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    file_name = table.Column<string>(type: "character varying(260)", maxLength: 260, nullable: false),
+                    page_format = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: false),
+                    page_count = table.Column<int>(type: "integer", nullable: false),
+                    unique_panel_count = table.Column<int>(type: "integer", nullable: false),
+                    total_panel_count = table.Column<int>(type: "integer", nullable: false),
+                    total_hole_count = table.Column<int>(type: "integer", nullable: false),
+                    size_bytes = table.Column<int>(type: "integer", nullable: false),
+                    created_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_layout_drawings", x => x.id);
+                    table.ForeignKey(
+                        name: "fk_layout_drawings_projects_project_id",
+                        column: x => x.project_id,
+                        principalTable: "projects",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "panel_containers",
                 columns: table => new
                 {
@@ -51,6 +79,24 @@ namespace SketchupLink.Client.Data.Migrations
                         name: "fk_panel_containers_projects_project_id",
                         column: x => x.project_id,
                         principalTable: "projects",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
+                name: "layout_drawing_contents",
+                columns: table => new
+                {
+                    layout_drawing_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    content = table.Column<byte[]>(type: "bytea", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_layout_drawing_contents", x => x.layout_drawing_id);
+                    table.ForeignKey(
+                        name: "fk_layout_drawing_contents_layout_drawings_layout_drawing_id",
+                        column: x => x.layout_drawing_id,
+                        principalTable: "layout_drawings",
                         principalColumn: "id",
                         onDelete: ReferentialAction.Cascade);
                 });
@@ -84,6 +130,32 @@ namespace SketchupLink.Client.Data.Migrations
                 });
 
             migrationBuilder.CreateTable(
+                name: "cutouts",
+                columns: table => new
+                {
+                    id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    panel_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
+                    position = table.Column<int>(type: "integer", nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    face_number = table.Column<int>(type: "integer", nullable: false),
+                    reference_edge = table.Column<int>(type: "integer", nullable: false),
+                    preset = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
+                    applied = table.Column<bool>(type: "boolean", nullable: false),
+                    shapes_json = table.Column<string>(type: "jsonb", nullable: false),
+                    updated_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
+                },
+                constraints: table =>
+                {
+                    table.PrimaryKey("pk_cutouts", x => x.id);
+                    table.ForeignKey(
+                        name: "fk_cutouts_panels_panel_id",
+                        column: x => x.panel_id,
+                        principalTable: "panels",
+                        principalColumn: "id",
+                        onDelete: ReferentialAction.Cascade);
+                });
+
+            migrationBuilder.CreateTable(
                 name: "drillings",
                 columns: table => new
                 {
@@ -92,6 +164,8 @@ namespace SketchupLink.Client.Data.Migrations
                     position = table.Column<int>(type: "integer", nullable: false),
                     name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
                     face_number = table.Column<int>(type: "integer", nullable: false),
+                    reference_edge = table.Column<int>(type: "integer", nullable: true),
+                    edge_offset_mm = table.Column<double>(type: "double precision", nullable: true),
                     preset = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: false),
                     applied = table.Column<bool>(type: "boolean", nullable: false),
                     line_start_u_mm = table.Column<double>(type: "double precision", nullable: false),
@@ -113,9 +187,19 @@ namespace SketchupLink.Client.Data.Migrations
                 });
 
             migrationBuilder.CreateIndex(
+                name: "ix_cutouts_panel_id_position",
+                table: "cutouts",
+                columns: new[] { "panel_id", "position" });
+
+            migrationBuilder.CreateIndex(
                 name: "ix_drillings_panel_id_position",
                 table: "drillings",
                 columns: new[] { "panel_id", "position" });
+
+            migrationBuilder.CreateIndex(
+                name: "ix_layout_drawings_project_id_created_at",
+                table: "layout_drawings",
+                columns: new[] { "project_id", "created_at" });
 
             migrationBuilder.CreateIndex(
                 name: "ix_panel_containers_parent_container_id",
@@ -137,10 +221,19 @@ namespace SketchupLink.Client.Data.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropTable(
+                name: "cutouts");
+
+            migrationBuilder.DropTable(
                 name: "drillings");
 
             migrationBuilder.DropTable(
+                name: "layout_drawing_contents");
+
+            migrationBuilder.DropTable(
                 name: "panels");
+
+            migrationBuilder.DropTable(
+                name: "layout_drawings");
 
             migrationBuilder.DropTable(
                 name: "panel_containers");

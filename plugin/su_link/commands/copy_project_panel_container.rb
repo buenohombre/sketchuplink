@@ -80,6 +80,8 @@ module SketchupLink
                 id: "drilling-#{SecureRandom.hex(8)}",
                 panel_id: panel.id,
                 face_number: src.face_number,
+                reference_edge: src.reference_edge,
+                edge_offset_mm: src.edge_offset_mm,
                 name: src.name,
                 preset: src.preset,
                 applied: src.applied,
@@ -89,6 +91,20 @@ module SketchupLink
               )
             end
             registry.set_panel_drillings(panel.id, copied_drillings, model) unless copied_drillings.empty?
+            copied_cutouts = registry.cutouts_for_panel(child.id).map do |src|
+              Cutout.new(
+                id: "cutout-#{SecureRandom.hex(8)}",
+                panel_id: panel.id,
+                face_number: src.face_number,
+                reference_edge: src.reference_edge,
+                name: src.name,
+                preset: src.preset,
+                applied: src.applied,
+                position: src.position,
+                shapes: src.shapes.map(&:dup)
+              )
+            end
+            registry.set_panel_cutouts(panel.id, copied_cutouts, model) unless copied_cutouts.empty?
             # Child transformations are relative to the container, so the layout is kept.
             panel.sync_geometry(false, transformation: child_group.transformation)
             registry.add(panel)

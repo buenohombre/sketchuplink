@@ -2,13 +2,29 @@
 import { computed, inject, reactive, ref, watch } from 'vue'
 
 const props = defineProps({
+  container: { type: Object, required: true },
   panel: { type: Object, required: true },
 })
 
 const tree = inject('containerTree')
 
 const faces = computed(() => tree.panelFaces(props.panel))
-const edgeFaces = computed(() => faces.value.filter((face) => face.kind === 'edge'))
+const baseFaces = computed(() => tree.panelBaseFaces(props.panel))
+const baseEdgeFaces = computed(() =>
+  [baseFaces.value.w, baseFaces.value.h]
+    .map((num) => faces.value.find((f) => f.number === num))
+    .filter(Boolean),
+)
+const isBaseFaceNumber = (faceNumber) =>
+  faceNumber === baseFaces.value.w ||
+  faceNumber === baseFaces.value.h ||
+  faceNumber === baseFaces.value.t
+
+const BASE_PAIRS = [
+  { key: 'w', label: 'Ш (U)', faces: [3, 4] },
+  { key: 'h', label: 'В (V)', faces: [1, 2] },
+  { key: 't', label: 'Т', faces: [6, 5] },
+]
 
 const PRESETS = [
   { id: 'rastex15_cam', label: 'Hettich Rastex 15 — чашка Ø15×13 (пласть)', faceKind: 'face', dia: 15, depth: 13 },
@@ -45,7 +61,7 @@ const form = reactive({
   preset: 'master32_rastex_dowel_edge',
   face_number: 3,
   name: '',
-  reference_edge: 3,
+  reference_edge: tree.panelBaseFaces(props.panel).w,
   edge_offset_mm: 34,
   thickness_offset_mm: Number((props.panel.thickness_mm / 2).toFixed(2)),
   start_offset_mm: 37,
@@ -84,6 +100,73 @@ function faceLabel(faceNumber) {
   const found = faces.value.find((f) => f.number === faceNumber)
   return found ? `Грань ${found.number} · ${found.code}` : `Грань ${faceNumber}`
 }
+
+function refEdgeShortLabel(faceNumber) {
+  const found = faces.value.find((f) => f.number === faceNumber)
+  return found ? `${found.number} · ${found.code}` : `${faceNumber}`
+}
+
+function refEdgeTitle(drilling) {
+  const found = faces.value.find((f) => f.number === drilling.reference_edge)
+  const edgeText = found ? `${found.number}: ${found.label}` : `Грань ${drilling.reference_edge}`
+  const offsetText = drilling.edge_offset_mm != null
+    ? `, отступ линии ${tree.formatNumber(drilling.edge_offset_mm)} мм`
+    : ''
+  return `Базовая грань отсчёта: ${edgeText}${offsetText}`
+}
+
+function faceAxisHint(faceNumber) {
+  const b = baseFaces.value
+  const code = (n) => {
+    const f = faces.value.find((item) => item.number === n)
+    return f ? `${f.number}·${f.code}` : `${n}`
+  }
+  const opp = (n) => ({ 1: 2, 2: 1, 3: 4, 4: 3, 5: 6, 6: 5 })[n] ?? n
+  if (faceNumber === 1 || faceNumber === 2) {
+    return {
+      u: `U вдоль ширины (от ${code(b.w)} к ${code(opp(b.w))}), мм`,
+      v: `V по толщине (от ${code(b.t)} к ${code(opp(b.t))}), мм`,
+      uBase: code(b.w),
+      vBase: code(b.t),
+    }
+  }
+  if (faceNumber === 3 || faceNumber === 4) {
+    return {
+      u: `U вдоль высоты (от ${code(b.h)} к ${code(opp(b.h))}), мм`,
+      v: `V по толщине (от ${code(b.t)} к ${code(opp(b.t))}), мм`,
+      uBase: code(b.h),
+      vBase: code(b.t),
+    }
+  }
+  return {
+    u: `U по ширине (от ${code(b.w)} к ${code(opp(b.w))}), мм`,
+    v: `V по высоте (от ${code(b.h)} к ${code(opp(b.h))}), мм`,
+    uBase: code(b.w),
+    vBase: code(b.h),
+  }
+}
+
+watch(
+  baseFaces,
+  (b) => {
+    if (form.reference_edge === 1 || form.reference_edge === 2) {
+      form.reference_edge = b.h
+    } else {
+      form.reference_edge = b.w
+    }
+  },
+)
+
+const pairedEdgeTargetNumber = computed(() => {
+  const b = baseFaces.value
+  const dims = faceDims(form.face_number)
+  const off = Number(form.edge_offset_mm) || 34
+  const opp = (n) => ({ 1: 2, 2: 1, 3: 4, 4: 3 })[n] ?? n
+  if (form.reference_edge === b.h) {
+    return off <= dims.vMax / 2 ? b.h : opp(b.h)
+  }
+  return off <= dims.uMax / 2 ? b.w : opp(b.w)
+})
 
 function isFaceAllowed(face) {
   const kind = currentPreset.value.faceKind
@@ -147,24 +230,14 @@ const previewGeometry = computed(() => {
     pointAt = (s) => ({ u: s, v: vc })
   } else {
     const off = Number(form.edge_offset_mm) || 34
-    if (form.reference_edge === 1) {
+    if (form.reference_edge === baseFaces.value.h) {
       span = dims.uMax
       line = { start_u_mm: 0, start_v_mm: off, end_u_mm: dims.uMax, end_v_mm: off }
       pointAt = (s) => ({ u: s, v: off })
-    } else if (form.reference_edge === 2) {
-      span = dims.uMax
-      const y = dims.vMax - off
-      line = { start_u_mm: 0, start_v_mm: y, end_u_mm: dims.uMax, end_v_mm: y }
-      pointAt = (s) => ({ u: s, v: y })
-    } else if (form.reference_edge === 3) {
+    } else {
       span = dims.vMax
       line = { start_u_mm: off, start_v_mm: 0, end_u_mm: off, end_v_mm: dims.vMax }
       pointAt = (s) => ({ u: off, v: s })
-    } else {
-      span = dims.vMax
-      const x = dims.uMax - off
-      line = { start_u_mm: x, start_v_mm: 0, end_u_mm: x, end_v_mm: dims.vMax }
-      pointAt = (s) => ({ u: x, v: s })
     }
   }
 
@@ -240,10 +313,86 @@ const previewGeometry = computed(() => {
 
 const svgBox = computed(() => {
   const g = previewGeometry.value
-  const pad = Math.max(g.uMax, g.vMax) * 0.06
+  const maxDim = Math.max(g.uMax, g.vMax)
+  const padX = maxDim * 0.19
+  const padY = maxDim * 0.14
   return {
-    viewBox: `${-pad} ${-pad} ${g.uMax + pad * 2} ${g.vMax + pad * 2}`,
-    strokeW: Math.max(g.uMax, g.vMax) * 0.008,
+    viewBox: `${-padX} ${-padY} ${g.uMax + padX * 2} ${g.vMax + padY * 2}`,
+    strokeW: maxDim * 0.008,
+    fontSize: maxDim * 0.062,
+  }
+})
+
+const svgTransform = computed(() => {
+  const g = previewGeometry.value
+  const b = baseFaces.value
+  const isWEdge = form.face_number === 1 || form.face_number === 2
+  const flipU = isFlatFace.value || isWEdge ? b.w === 4 : b.h === 2
+  const flipV = isFlatFace.value ? b.h === 2 : b.t === 5
+  return {
+    flipU,
+    flipV,
+    x: (u) => (flipU ? g.uMax - u : u),
+    y: (v) => (flipV ? v : g.vMax - v),
+  }
+})
+
+const previewRefEdgeLine = computed(() => {
+  if (!isFlatFace.value || form.preset === 'custom') return null
+  const g = previewGeometry.value
+  if (form.reference_edge === 1) return { x1: 0, y1: g.vMax, x2: g.uMax, y2: g.vMax }
+  if (form.reference_edge === 2) return { x1: 0, y1: 0, x2: g.uMax, y2: 0 }
+  if (form.reference_edge === 3) return { x1: 0, y1: 0, x2: 0, y2: g.vMax }
+  if (form.reference_edge === 4) return { x1: g.uMax, y1: 0, x2: g.uMax, y2: g.vMax }
+  return null
+})
+
+const previewSideLabels = computed(() => {
+  const g = previewGeometry.value
+  const fs = svgBox.value.fontSize
+  const b = baseFaces.value
+  const activeRef = isFlatFace.value && form.preset !== 'custom' ? form.reference_edge : null
+
+  if (isFlatFace.value) {
+    return [
+      { key: 'top', text: '2 Ш2', x: g.uMax / 2, y: -fs * 0.5, anchor: 'middle', isRef: activeRef === 2, isBase: b.h === 2 },
+      { key: 'bottom', text: '1 Ш1', x: g.uMax / 2, y: g.vMax + fs * 1.15, anchor: 'middle', isRef: activeRef === 1, isBase: b.h === 1 },
+      { key: 'left', text: '3 В1', x: -fs * 0.45, y: g.vMax / 2, anchor: 'end', baseline: 'central', isRef: activeRef === 3, isBase: b.w === 3 },
+      { key: 'right', text: '4 В2', x: g.uMax + fs * 0.45, y: g.vMax / 2, anchor: 'start', baseline: 'central', isRef: activeRef === 4, isBase: b.w === 4 },
+    ]
+  }
+
+  const isWEdge = form.face_number === 1 || form.face_number === 2
+  return [
+    { key: 'top', text: '5 Верх', x: g.uMax / 2, y: -fs * 0.5, anchor: 'middle', isRef: false, isBase: b.t === 5 },
+    { key: 'bottom', text: '6 Низ', x: g.uMax / 2, y: g.vMax + fs * 1.15, anchor: 'middle', isRef: false, isBase: b.t === 6 },
+    { key: 'left', text: isWEdge ? '3 В1' : '1 Ш1', x: -fs * 0.45, y: g.vMax / 2, anchor: 'end', baseline: 'central', isRef: false, isBase: isWEdge ? b.w === 3 : b.h === 1 },
+    { key: 'right', text: isWEdge ? '4 В2' : '2 Ш2', x: g.uMax + fs * 0.45, y: g.vMax / 2, anchor: 'start', baseline: 'central', isRef: false, isBase: isWEdge ? b.w === 4 : b.h === 2 },
+  ]
+})
+
+const previewAxisArrows = computed(() => {
+  const g = previewGeometry.value
+  const tf = svgTransform.value
+  const uLen = Math.min(g.uMax * 0.24, Math.max(g.uMax, g.vMax) * 0.2)
+  const vLen = isFlatFace.value
+    ? Math.min(g.vMax * 0.28, Math.max(g.uMax, g.vMax) * 0.2)
+    : g.vMax * 0.8
+  const headU = Math.min(uLen * 0.32, svgBox.value.fontSize * 0.55)
+  const headV = Math.min(vLen * 0.35, svgBox.value.fontSize * 0.55)
+  const ox = tf.x(0)
+  const oy = tf.y(0)
+  const uDir = tf.flipU ? -1 : 1
+  const vDir = tf.flipV ? 1 : -1
+  const uTipX = ox + uDir * uLen
+  const vTipY = oy + vDir * vLen
+  return {
+    uLine: { x1: ox, y1: oy, x2: uTipX - uDir * headU * 0.6, y2: oy },
+    uHead: `${uTipX},${oy} ${uTipX - uDir * headU},${oy - headU * 0.45} ${uTipX - uDir * headU},${oy + headU * 0.45}`,
+    uText: { x: uTipX + uDir * headU * 0.45, y: oy, anchor: uDir > 0 ? 'start' : 'end' },
+    vLine: { x1: ox, y1: oy, x2: ox, y2: vTipY - vDir * headV * 0.6 },
+    vHead: `${ox},${vTipY} ${ox - headV * 0.45},${vTipY - vDir * headV} ${ox + headV * 0.45},${vTipY - vDir * headV}`,
+    vText: { x: ox + uDir * headV * 0.65, y: vTipY, anchor: uDir > 0 ? 'start' : 'end' },
   }
 })
 
@@ -345,6 +494,8 @@ async function submitSingleHole(drilling) {
     preset: drilling.preset,
     line: drilling.line,
     holes,
+    reference_edge: drilling.reference_edge ?? null,
+    edge_offset_mm: drilling.edge_offset_mm ?? null,
   })
   if (ok) addingHoleFor.value = ''
 }
@@ -360,6 +511,8 @@ function removeSingleHole(drilling, holeIndex) {
     preset: drilling.preset,
     line: drilling.line,
     holes,
+    reference_edge: drilling.reference_edge ?? null,
+    edge_offset_mm: drilling.edge_offset_mm ?? null,
   })
 }
 
@@ -442,8 +595,11 @@ const holeKindLabel = (kind) => {
           v-for="face in faces"
           :key="face.number"
           class="face-chip"
-          :class="face.kind === 'face' ? 'face-chip-flat' : 'face-chip-edge'"
-          :title="`${face.number}: ${face.label} — ${tree.formatNumber(faceDims(face.number).uMax)}×${tree.formatNumber(faceDims(face.number).vMax)} мм${face.edge_mm != null ? ` · кромка ${tree.formatEdge(face.edge_mm)} мм` : ''}`"
+          :class="[
+            face.kind === 'face' ? 'face-chip-flat' : 'face-chip-edge',
+            { 'face-chip-base': isBaseFaceNumber(face.number) },
+          ]"
+          :title="`${face.number}: ${face.label} — ${tree.formatNumber(faceDims(face.number).uMax)}×${tree.formatNumber(faceDims(face.number).vMax)} мм${face.edge_mm != null ? ` · кромка ${tree.formatEdge(face.edge_mm)} мм` : ''}${isBaseFaceNumber(face.number) ? ' · базовая грань отсчёта' : ''}`"
         >
           <strong>{{ face.number }}</strong> {{ face.code }}<template v-if="face.edge_mm != null"> · {{ tree.formatEdge(face.edge_mm) }}</template>
         </span>
@@ -477,6 +633,28 @@ const holeKindLabel = (kind) => {
         >
           {{ showAddForm ? 'Скрыть форму' : '+ Присадка' }}
         </button>
+      </div>
+    </div>
+
+    <div class="base-faces-bar" title="Базовые грани панели, от которых ведутся отсчёты всех линий присадки и отверстий (при переключении существующие отверстия пересчитываются без смещения в 3D)">
+      <span class="drilling-label">Базовые грани отсчёта:</span>
+      <div v-for="pair in BASE_PAIRS" :key="pair.key" class="base-pair-group">
+        <span class="base-pair-label">{{ pair.label }}:</span>
+        <div class="base-pair-toggle" role="radiogroup" :aria-label="`Базовая грань по ${pair.label}`">
+          <button
+            v-for="fNum in pair.faces"
+            :key="fNum"
+            type="button"
+            class="base-face-btn"
+            :class="{ active: isBaseFaceNumber(fNum) }"
+            :disabled="isBusy || isBaseFaceNumber(fNum)"
+            :aria-checked="isBaseFaceNumber(fNum)"
+            role="radio"
+            @click="tree.setPanelBaseFace(container, panel, fNum)"
+          >
+            {{ refEdgeShortLabel(fNum) }}
+          </button>
+        </div>
       </div>
     </div>
 
@@ -520,19 +698,19 @@ const holeKindLabel = (kind) => {
 
         <template v-if="form.preset !== 'custom'">
           <label v-if="isFlatFace" class="drilling-field">
-            <span>Линия параллельно торцу</span>
+            <span>Базовая грань панели</span>
             <select v-model.number="form.reference_edge" class="text-input drilling-select">
-              <option v-for="face in edgeFaces" :key="face.number" :value="face.number">
-                {{ face.number }}: {{ face.label }}
+              <option v-for="face in baseEdgeFaces" :key="face.number" :value="face.number">
+                {{ face.number }}: {{ face.label }} (база)
               </option>
             </select>
           </label>
           <label v-if="isFlatFace" class="drilling-field">
-            <span>Отступ линии от торца, мм</span>
+            <span>Отступ линии от базовой грани, мм</span>
             <input v-model.number="form.edge_offset_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
           </label>
           <label v-if="isEdgeFace" class="drilling-field">
-            <span>Смещение по толщине (V), мм</span>
+            <span>Смещение по толщине (V от {{ faceAxisHint(form.face_number).vBase }}), мм</span>
             <input v-model.number="form.thickness_offset_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
           </label>
 
@@ -586,7 +764,7 @@ const holeKindLabel = (kind) => {
 
           <label v-if="form.preset === 'rastex15_cam'" class="drilling-check drilling-field-wide">
             <input v-model="form.create_paired_edge_drilling" type="checkbox" />
-            <span>Также создать торцевую присадку ввода штока Ø8×34 на грани {{ form.reference_edge }}</span>
+            <span>Также создать торцевую присадку ввода штока Ø8×34 на грани {{ refEdgeShortLabel(pairedEdgeTargetNumber) }}</span>
           </label>
         </template>
 
@@ -627,27 +805,91 @@ const holeKindLabel = (kind) => {
               :stroke-width="svgBox.strokeW"
             />
             <line
-              :x1="previewGeometry.line.start_u_mm"
-              :y1="previewGeometry.vMax - previewGeometry.line.start_v_mm"
-              :x2="previewGeometry.line.end_u_mm"
-              :y2="previewGeometry.vMax - previewGeometry.line.end_v_mm"
+              v-if="previewRefEdgeLine"
+              :x1="previewRefEdgeLine.x1"
+              :y1="previewRefEdgeLine.y1"
+              :x2="previewRefEdgeLine.x2"
+              :y2="previewRefEdgeLine.y2"
+              class="svg-ref-edge"
+              :stroke-width="svgBox.strokeW * 2.4"
+            />
+            <line
+              :x1="svgTransform.x(previewGeometry.line.start_u_mm)"
+              :y1="svgTransform.y(previewGeometry.line.start_v_mm)"
+              :x2="svgTransform.x(previewGeometry.line.end_u_mm)"
+              :y2="svgTransform.y(previewGeometry.line.end_v_mm)"
               class="svg-drilling-line"
               :stroke-width="svgBox.strokeW * 1.1"
             />
             <circle
               v-for="(hole, idx) in previewGeometry.holes"
               :key="idx"
-              :cx="hole.u_mm"
-              :cy="previewGeometry.vMax - hole.v_mm"
+              :cx="svgTransform.x(hole.u_mm)"
+              :cy="svgTransform.y(hole.v_mm)"
               :r="Math.max(hole.diameter_mm / 2, svgBox.strokeW * 1.5)"
               class="svg-hole"
               :class="`kind-${hole.kind}`"
               :stroke-width="svgBox.strokeW"
             />
+            <text
+              v-for="side in previewSideLabels"
+              :key="side.key"
+              :x="side.x"
+              :y="side.y"
+              :text-anchor="side.anchor"
+              :dominant-baseline="side.baseline || 'auto'"
+              :font-size="svgBox.fontSize"
+              class="svg-side-label"
+              :class="{ 'is-ref': side.isRef, 'is-base': side.isBase }"
+            >
+              {{ side.text }}
+            </text>
+            <line
+              :x1="previewAxisArrows.uLine.x1"
+              :y1="previewAxisArrows.uLine.y1"
+              :x2="previewAxisArrows.uLine.x2"
+              :y2="previewAxisArrows.uLine.y2"
+              class="svg-axis-u"
+              :stroke-width="svgBox.strokeW * 1.5"
+            />
+            <polygon :points="previewAxisArrows.uHead" class="svg-axis-u-head" />
+            <text
+              :x="previewAxisArrows.uText.x"
+              :y="previewAxisArrows.uText.y"
+              :text-anchor="previewAxisArrows.uText.anchor"
+              dominant-baseline="central"
+              :font-size="svgBox.fontSize * 0.85"
+              class="svg-axis-u-text"
+            >
+              U
+            </text>
+            <line
+              :x1="previewAxisArrows.vLine.x1"
+              :y1="previewAxisArrows.vLine.y1"
+              :x2="previewAxisArrows.vLine.x2"
+              :y2="previewAxisArrows.vLine.y2"
+              class="svg-axis-v"
+              :stroke-width="svgBox.strokeW * 1.5"
+            />
+            <polygon :points="previewAxisArrows.vHead" class="svg-axis-v-head" />
+            <text
+              :x="previewAxisArrows.vText.x"
+              :y="previewAxisArrows.vText.y"
+              :text-anchor="previewAxisArrows.vText.anchor"
+              dominant-baseline="central"
+              :font-size="svgBox.fontSize * 0.85"
+              class="svg-axis-v-text"
+            >
+              V
+            </text>
           </svg>
         </div>
         <div class="drilling-preview-meta">
           <div><strong>{{ faceLabel(form.face_number) }}</strong> ({{ tree.formatNumber(previewGeometry.uMax) }} × {{ tree.formatNumber(previewGeometry.vMax) }} мм)</div>
+          <div v-if="isFlatFace && form.preset !== 'custom'">
+            Базовая грань: <strong class="preview-ref-edge">{{ refEdgeShortLabel(form.reference_edge) }}</strong>
+            (отступ {{ tree.formatNumber(Number(form.edge_offset_mm) || 0) }} мм)
+          </div>
           <div>Отверстий: <strong>{{ previewGeometry.holes.length }}</strong></div>
           <label class="drilling-check">
             <input v-model="form.apply_immediately" type="checkbox" />
@@ -691,6 +933,13 @@ const holeKindLabel = (kind) => {
           <div class="drilling-item-info">
             <div class="drilling-item-title">
               <span>{{ drilling.name }}</span>
+              <span
+                v-if="drilling.reference_edge != null"
+                class="ref-edge-badge"
+                :title="refEdgeTitle(drilling)"
+              >
+                от {{ refEdgeShortLabel(drilling.reference_edge) }}<template v-if="drilling.edge_offset_mm != null"> · {{ tree.formatNumber(drilling.edge_offset_mm) }} мм</template>
+              </span>
               <span class="drilling-status" :class="drilling.applied ? 'is-applied' : 'is-markup'">
                 {{ drilling.applied ? 'Применено' : 'Разметка' }}
               </span>
@@ -708,6 +957,7 @@ const holeKindLabel = (kind) => {
             <div class="drilling-item-meta">
               Линия ({{ tree.formatNumber(drilling.line.start_u_mm) }}, {{ tree.formatNumber(drilling.line.start_v_mm) }})
               → ({{ tree.formatNumber(drilling.line.end_u_mm) }}, {{ tree.formatNumber(drilling.line.end_v_mm) }}) мм
+              · от {{ faceAxisHint(drilling.face_number).uBase }}, {{ faceAxisHint(drilling.face_number).vBase }}
               · {{ drilling.holes.length }} отв.
             </div>
           </div>
@@ -741,8 +991,12 @@ const holeKindLabel = (kind) => {
               <tr>
                 <th class="hole-sync-col" aria-label="Синхронизация"></th>
                 <th>#</th>
-                <th>U, мм</th>
-                <th>V, мм</th>
+                <th :title="faceAxisHint(drilling.face_number).u">
+                  <span class="axis-tag axis-u">U→</span> от {{ faceAxisHint(drilling.face_number).uBase }}
+                </th>
+                <th :title="faceAxisHint(drilling.face_number).v">
+                  <span class="axis-tag axis-v">V↑</span> от {{ faceAxisHint(drilling.face_number).vBase }}
+                </th>
                 <th>Ø, мм</th>
                 <th>Глуб., мм</th>
                 <th>Тип</th>
@@ -796,8 +1050,8 @@ const holeKindLabel = (kind) => {
 
           <div class="holes-footer">
             <form v-if="addingHoleFor === drilling.id" class="add-hole-inline" @submit.prevent="submitSingleHole(drilling)">
-              <input v-model.number="newHoleDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="U, мм" />
-              <input v-model.number="newHoleDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="V, мм" />
+              <input v-model.number="newHoleDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" :placeholder="`U (${faceAxisHint(drilling.face_number).uBase})`" :title="faceAxisHint(drilling.face_number).u" />
+              <input v-model.number="newHoleDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" :placeholder="`V (${faceAxisHint(drilling.face_number).vBase})`" :title="faceAxisHint(drilling.face_number).v" />
               <input v-model.number="newHoleDraft.diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Ø" title="Ø, мм" />
               <input v-model.number="newHoleDraft.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Глуб." title="Глубина, мм" />
               <button class="button button-primary button-xs" type="submit" :disabled="isBusy">OK</button>

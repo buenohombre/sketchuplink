@@ -2,8 +2,9 @@
 
 A SketchUp Ruby plugin with a localhost command bridge, an ASP.NET Core Minimal
 API server, a Vue.js web UI, and a .NET 10 console client (C# 14). Projects —
-named trees of PanelContainers with their panels — are stored in PostgreSQL (EF Core 10),
-which runs in a podman container in WSL, and can be loaded back into SketchUp.
+named trees of `PanelContainer`s with their panels, edge banding, and drilling
+layouts (присадка) — are stored in PostgreSQL (EF Core 10), which runs in a
+podman container in WSL, and can be loaded into and synced back from SketchUp.
 
 ## Architecture
 
@@ -12,191 +13,254 @@ SketchUp model (.skp)                    C# server (127.0.0.1:43126)          Po
 ┌──────────────────────────┐  TCP bridge  ┌──────────────────────────┐ EF Core ┌───────────────────┐
 │ groups + AttributeDict.  │◄────────────►│ ProjectService           │◄───────►│ projects          │
 │ 'SketchupLink' (truth)   │ :43125       │ ProjectStore             │         │ └ panel_containers│
-│        ▲                 │              │ (DynamicData SourceCache)│         │   └ panels        │
-│ Ruby Panel /             │  HTTP events │ /api/projects            │         └───────────────────┘
-│ PanelContainer, observers│─────────────►│ /api/sketchup/changes    │          127.0.0.1:5434
-│ SyncQueue (worker thread)│              │                          │
+│ 'SketchupLinkDrillings'  │              │ (DynamicData SourceCache)│         │   └ panels        │
+│        ▲                 │              │ SyncStatus / Selection   │         │     └ drillings   │
+│ Ruby Panel / PanelFace / │  HTTP events │ /api/projects            │         └───────────────────┘
+│ PanelContainer / Drilling│─────────────►│ /api/sketchup/changes    │          127.0.0.1:5434
+│ SyncQueue & Selection    │              │ /api/sketchup/selection  │
 └──────────────────────────┘              └──────────────────────────┘
 ```
 
 Responsibilities are split:
 
-- **The SketchUp group and its AttributeDictionary are the plugin's storage inside the
-  `.skp` file.** `Panel` and `PanelContainer` are Ruby wrappers (Data Mapper) for working
-  with them in memory; they can always be rebuilt from the model.
-- **PostgreSQL stores projects**: a project consists of PanelContainers; a
-  PanelContainer contains panels and other PanelContainers (any depth). The name avoids
-  confusion with SketchUp groups: every Panel and PanelContainer *is* a SketchUp group. It is the source of truth for the C# server and is accessed only through
-  EF Core LINQ (no SQL in the code).
+- **The SketchUp model and its AttributeDictionaries are the plugin's storage inside
+  the `.skp` file.** `Panel`, `PanelFace`, `PanelContainer`, and `Drilling` are Ruby
+  wrappers (Data Mapper) for working with them in memory; they can always be rebuilt
+  from the model.
+- **PostgreSQL stores projects**: a project consists of `PanelContainer`s; a
+  `PanelContainer` contains panels and nested `PanelContainer`s (any depth); each
+  panel can have `Drilling` layouts stored in a separate table referencing `panel_id`.
+  The container name avoids confusion with SketchUp groups: every `Panel` and
+  `PanelContainer` *is* a SketchUp group. PostgreSQL is the source of truth for the
+  C# server and is accessed only through EF Core LINQ (no raw SQL).
 - **`ProjectStore` (DynamicData)** is the server's in-memory, observable view of
   PostgreSQL. It is loaded once at startup and updated write-through, only after the
   database operation succeeds.
 
 ### Ruby plugin
 
-**State in the AttributeDictionary.** Every group created by the plugin carries the
-`SketchupLink` dictionary:
+**State in the AttributeDictionaries.** Every group created by the plugin carries the
+`SketchupLink` dictionary; drilling definitions live in the separate model-level
+`SketchupLinkDrillings` dictionary:
 
-| Group          | Attributes                                                           |
-|----------------|----------------------------------------------------------------------|
-| Panel          | `id`, `type`, `width_mm`, `height_mm`, `thickness_mm`, `container_id` |
-| PanelContainer | `id`, `type`, `name`, `color`, `container_id` (parent), `project_id` (top level only) |
-| Model          | `project_id`, `project_name` (the active project)                    |
+| Entity / Group        | Dictionary              | Attributes                                                                                  |
+|-----------------------|-------------------------|---------------------------------------------------------------------------------------------|
+| Panel                 | `SketchupLink`          | `id`, `type`, `width_mm`, `height_mm`, `thickness_mm`, `faces` (JSON), `container_id`       |
+| PanelContainer        | `SketchupLink`          | `id`, `type`, `name`, `color`, `container_id` (parent), `project_id` (top level only)       |
+| Drilling markup group | `SketchupLink`          | `markup` (`true`), `drilling_id`                                                            |
+| Hole markup group     | `SketchupLink`          | `markup` (`true`), `drilling_id`, `hole_index`, `hole_id` (`<drilling_id>:hole:<index>`)    |
+| Model                 | `SketchupLink`          | `project_id`, `project_name` (the active project)                                           |
+| Model                 | `SketchupLinkDrillings` | `<drilling_id>` → JSON (`id`, `panel_id`, `name`, `face_number`, `preset`, `applied`, `position`, `line`, `holes`) |
 
 A child is a SketchUp group inside its container's group, so every `transformation`
 is relative to the parent container (to the model for a top-level container). Nested
 containers belong to the project of their outermost container. Moving an object to
 another container (`move_to_container`) recreates its group there with the same world
-placement, because SketchUp cannot move a group between contexts. Old `.skp` files with
-PanelGroups are not supported.
+placement, because SketchUp cannot move a group between contexts.
+
+**Unified 6-face panel model and edge banding (`objects/panel_face.rb`, `objects/panel.rb`).**
+Every `Panel` exposes six canonical numbered faces (`1..6`) used by both edge banding
+and drillings:
+
+| Face # | Code   | Kind  | Normal | Local 2D axes `(u, v)`        | Max depth | Edge banding (`edge_mm`) |
+|--------|--------|-------|--------|-------------------------------|-----------|--------------------------|
+| `1`    | `Ш1`   | edge  | `-Y`   | `u = X (0..W)`, `v = Z (0..T)` | `H`      | `0.1..50` mm (optional)  |
+| `2`    | `Ш2`   | edge  | `+Y`   | `u = X (0..W)`, `v = Z (0..T)` | `H`      | `0.1..50` mm (optional)  |
+| `3`    | `В1`   | edge  | `-X`   | `u = Y (0..H)`, `v = Z (0..T)` | `W`      | `0.1..50` mm (optional)  |
+| `4`    | `В2`   | edge  | `+X`   | `u = Y (0..H)`, `v = Z (0..T)` | `W`      | `0.1..50` mm (optional)  |
+| `5`    | `Верх` | face  | `+Z`   | `u = X (0..W)`, `v = Y (0..H)` | `T`      | —                        |
+| `6`    | `Низ`  | face  | `-Z`   | `u = X (0..W)`, `v = Y (0..H)` | `T`      | —                        |
 
 **Geometry and Transformation.** Panel geometry is always built from the local origin
-`[0, 0, 0]` as the box `[0, width] x [0, height] x [0, thickness]`; the position is
-the group transformation. The six faces are added explicitly and every face whose
-normal points into the panel is reversed, so all normals point outward. The user can move and rotate
-panels with the standard SketchUp tools, and `x_mm`/`y_mm`/`z_mm` are read from
-`group.transformation.origin` (relative to the parent: the model or the
-PanelContainer group). Changing the size rebuilds geometry inside the same group, so the group,
-its transformation and attributes are kept. Changing `x_mm`/`y_mm`/`z_mm` only moves
-the group.
+`[0, 0, 0]` as the finished box `[0, width] × [0, height] × [0, thickness]`; the
+position is the group transformation. Edge banding strips are inset flush inside the
+outer box so furniture joints never shift when banding is toggled, and colored by
+thickness (`≤ 0.6 mm` sky blue, `≤ 1.2 mm` amber, `> 1.2 mm` rose-red). All faces are
+oriented with outward normals. The user can move and rotate panels with standard
+SketchUp tools or rotate them in place by 90° (`rotate_panel`) around the parent's X,
+Y, or Z axis; `x_mm`/`y_mm`/`z_mm` are read from `group.transformation.origin`.
+Changing dimensions, edge banding, or drillings rebuilds geometry inside the same
+group, preserving its transformation and attributes.
+
+**Drillings / Присадка (`objects/drilling.rb`, `objects/panel.rb`).**
+Each `Drilling` references a `panel_id` and a `face_number` (`1..6`), and stores a
+marking line (`start_u_mm`, `start_v_mm` → `end_u_mm`, `end_v_mm`) plus functional
+holes (`u_mm`, `v_mm`, `diameter_mm`, `depth_mm`, `kind`). Inside the panel's SketchUp
+group:
+
+- Non-destructive markup is drawn slightly proud of the face (`0.2 mm`): one child
+  group per `Drilling` (marking line with end ticks) containing one child group per
+  hole (construction point for snapping, crosshair, and diameter circle). Each
+  drilling group and individual hole group can be selected in SketchUp and synced
+  with the WebUI tree.
+- When `applied` is `true`, real 3D cylindrical holes are cut into the panel solid
+  via `pushpull` (colored with a darkened bore shade). Flat-face holes (`5`, `6`) are
+  cut before edge holes (`1..4`) so intersecting edge bores (such as Hettich Rastex 15
+  Ø8×34 meeting a Ø15×13 cam pocket) terminate cleanly at the pocket wall.
+
+**Safe edit context (`edit_context.rb`).** Calling `entities.clear!` or `erase!` on a
+group inside `model.active_path` (for example, while a drilling or hole markup group
+is open for editing) crashes or freezes SketchUp. `EditContext` exits `active_path`
+above target groups before destructive/rebuilding operations (`update_object`,
+`rotate_panel`, `sync_panel_drillings`, `load_project`, `unload_project`,
+`set_object_visibility`, `reparent`, `delete`) and restores the active drilling/hole
+or panel selection afterward.
 
 **Restoring objects.** When the plugin loads and on `AppObserver#onOpenModel` /
-`onNewModel`, `ObjectRegistry#reload_from_model` scans `model.entities` for groups
-recursively for groups with `type` `Panel` or `PanelContainer` and creates Ruby objects without recreating
+`onNewModel`, `ObjectRegistry#reload_from_model` loads drillings from
+`SketchupLinkDrillings` and scans `model.entities` recursively for groups with `type`
+`Panel` or `PanelContainer` (skipping `markup: true` groups) without recreating
 geometry. Entity IDs are not stable between sessions, so objects are found by the
 `id` attribute.
 
-**Observers** (`observers.rb`) only record IDs in the sync queue:
+**Observers (`observers.rb`)**:
 
 - `EntitiesObserver#onElementModified` (on `model.entities` and every
-  PanelContainer's entities): a group was moved, rotated, scaled or edited → its ID is queued as changed.
+  `PanelContainer`'s entities): a group was moved, rotated, scaled, or edited → its ID
+  is queued as changed.
 - `EntitiesObserver#onElementRemoved`: the user deleted a group → the object (and the
-  content of a PanelContainer) is removed from the registry and queued as deleted.
-- `EntitiesObserver#onElementAdded`: the user copied a group → the copy has the same
-  attributes as the original, so it is registered with a new `id` (and queued).
-- `ModelObserver#onTransactionCommit`: the operation is finished → the queue is flushed
-  (see below). `onTransactionAbort`: the IDs collected during it are dropped.
-- `ModelObserver#onTransactionUndo` / `onTransactionRedo`: Ctrl+Z / Ctrl+Y → the
-  registry is rebuilt from the restored groups and attributes; objects that disappeared
-  are queued as deleted, restored ones as changed.
+  content of a `PanelContainer`, plus its drillings) is removed from the registry and
+  queued as deleted.
+- `EntitiesObserver#onElementAdded`: the user copied a group → the copy gets a new
+  `id` and is registered and queued.
+- `ModelObserver#onTransactionCommit`: flushes the sync queue. `onTransactionAbort`:
+  drops pending IDs.
+- `ModelObserver#onTransactionUndo` / `onTransactionRedo`: rebuilds the registry from
+  restored groups and attributes; disappeared objects are queued as deleted, restored
+  ones as changed.
+- `SelectionObserver`: notifies `SelectionNotifier` (`selection_notifier.rb`), which
+  debounces bursts (50 ms) and posts the selected `PanelContainer`, `Panel`,
+  `Drilling`, or individual hole (`<drilling_id>:hole:<index>`) on a worker thread to
+  `POST /api/sketchup/selection`.
 
-**Sync queue** (`sync_queue.rb`) sends changes to `POST /api/sketchup/changes`. The
-SketchUp API may only be used on the main thread, so it has two stages:
+**Sync queue (`sync_queue.rb`)** sends changes to `POST /api/sketchup/changes` in two
+stages (the SketchUp API may only be called on the main thread):
 
-1. *Main thread.* Observers and commands record IDs (`changed` / `deleted`); one
-   operation may report the same object many times. On commit (also after every bridge
-   command, and by a 0.5 s fallback timer for changes made outside an operation) the IDs
-   become plain data records: a PanelContainer with its project, parent container, name,
-   color and transformation; a panel with its container, sizes, position and
-   transformation; or a
-   deletion. Objects whose data did not change since the last send are skipped, and so
-   are objects that do not belong to a project.
-2. *Worker thread.* Waits for the queue, takes everything that is in it at the moment,
-   merges records of the same object (the newest wins) and sends them in one request.
-   If the server is unreachable the batch is kept and retried (1, 2, 5, 10 s), merged
-   with newer changes; the error is logged once. The worker never calls the SketchUp API.
+1. *Main thread.* Observers and commands record IDs (`changed` / `deleted`). On
+   commit (also after every bridge command and by a 0.5 s fallback timer) the IDs
+   become plain data records (`PanelContainer` with project, parent, name, color, and
+   transformation; `Panel` with container, sizes, faces, position, and transformation;
+   or deletion). Unchanged objects and objects outside any project are skipped.
+2. *Worker thread.* Drains the queue, coalesces records per object (newest wins), and
+   sends them in one request. If the server is unreachable the batch is kept and
+   retried (1, 2, 5, 10 s), merged with newer changes; errors are logged once.
 
-The server applies a batch incrementally in one transaction: PanelContainers (parents
-before children) and panels are inserted or updated (new ones are appended; an object can
-move to another container or project, nested containers follow their root), then
-deletions are applied (a deleted container takes its content with it). Objects whose
-project or parent container is not stored, and moves that would make a cycle, are
-skipped and returned in `skipped`. Rows without real changes are not written.
+The server applies each batch incrementally in one transaction: `PanelContainer`s
+(parents before children) and panels are upserted, then deletions run (cascading to
+nested containers, panels, and drillings). Objects with unknown project/parent or
+cyclic moves are skipped and returned in `skipped`.
 
-**Projects** (`project_sync.rb`):
+**Adaptive bridge polling (`sketchup_link.rb`).** The localhost TCP bridge
+(`127.0.0.1:43125`) polls the request queue every `50 ms` when idle and switches to
+`0 ms` hot polling for `0.5 s` after any command, keeping multi-command sequences fast
+with minimal idle overhead.
 
-- The model remembers its *active project* (model attribute `SketchupLink/project_id`),
-  set by **Load**, **Save** and **+ Контейнер**. Each top-level PanelContainer remembers
-  its project (attribute `project_id`); top-level containers created in SketchUp without
-  a project belong to the active one. Containers of different projects can be in one
-  model; each goes to its own project.
-- **Save** (`commands/save_project.rb`, the **Сохранить** button) makes the project the
-  active one and replaces the project with the model's container trees (objects missing
-  in the model are deleted). It is refused without changing the model when the model has
-  no containers of a non-empty project, so an unrelated model cannot clear a saved project.
-  Use it to bring the database in line after working with the server stopped.
-- **Sync indicator.** The server keeps the status (`SyncStatusService`, an Rx
-  `BehaviorSubject`) and pushes it to the page over Server-Sent Events:
-  *Синхронизация…* → *Сохранено* (with what changed: containers/panels added, changed,
-  removed) or *Ошибка*. The page shows it in the header and in a status bar at the
-  bottom, and reloads the project list right after each save.
+**Projects (`project_sync.rb`)**:
 
-**Loading a project** (`commands/load_project.rb`) creates the whole PanelContainer
-tree and the panels of a project in one undo step with their saved IDs, sizes, colors and
-transformations, and makes it the active project of the model. Objects with the same
-IDs already in the model are replaced without queuing a deletion, so loading never
-deletes data from PostgreSQL. Other objects in the model are not touched. Deleting an
-object through the bridge (`delete-object`, `delete-all`) queues the deletion.
+- The model remembers its *active project* (`SketchupLink/project_id`), set by
+  **Загрузить**, **Сохранить**, and **Добавить контейнер**. Each top-level
+  `PanelContainer` remembers its `project_id`; containers of different projects can
+  coexist in one model.
+- **Сохранить** (`commands/save_project.rb`) makes the project active and replaces it
+  in PostgreSQL with the model's container trees (missing objects are deleted). It is
+  refused when the model has no containers of a non-empty project, preventing an
+  unrelated model from wiping a saved project.
+- **Загрузить** (`commands/load_project.rb`) creates the whole `PanelContainer` tree,
+  panels, edge banding, and drillings in one undo step with saved IDs and
+  transformations. Existing objects with the same IDs are replaced without queuing a
+  deletion.
+- **Выгрузить** (`commands/unload_project.rb`) removes a project's containers and
+  panels from the active SketchUp model without notifying the server, leaving the
+  project intact in PostgreSQL.
+- **Sync & selection indicators.** The server broadcasts sync status
+  (`SyncStatusService`) over `/api/sketchup/sync-status/stream` and live selection
+  (`SketchupSelectionService`) over `/api/sketchup/selection/stream` using Server-Sent
+  Events.
 
-Ruby files:
+Ruby files under `plugin/`:
 
-- `sketchup_link.rb`: menu, TCP bridge, command map, model/observer wiring.
-- `object_registry.rb`: objects by ID; restore from the model, forget deleted groups (with their content).
-- `objects/base_object.rb`: shared base type and the `SketchupLink` dictionary name.
-- `objects/panel.rb`, `objects/panel_container.rb`, `objects/panel_color.rb`: object types and colors.
-- `observers.rb`: observers; they record changed and deleted IDs in the sync queue.
-- `sync_queue.rb`: the sync queue and the worker thread that sends changes to the server.
-- `project_sync.rb`: active project and project snapshots (Save).
-- `commands/select_object.rb`: selects a container or panel at any depth (opens the
-  containers around it for editing).
-- `commands/copy_project_panel_container.rb`: deep-copies a PanelContainer (nested
-  containers and panels) with new IDs next to the original, in the same parent.
-- `commands/create_project_panel_container.rb`, `commands/add_project_panel.rb`: create a
-  PanelContainer (top-level or nested) / a sized panel of a project from the web page.
-- `commands/add_panel_container.rb`, `commands/move_to_container.rb`: low-level
-  container commands of the console client. A PanelContainer group contains
-  a construction point at its origin, so SketchUp does not delete it while it is empty.
-- `commands/`: one bridge command handler per protocol command.
+- `sketchup_link.rb`: menu, adaptive TCP bridge, command map, model/observer wiring.
+- `su_link/edit_context.rb`: safe exit/restore of `model.active_path` around rebuilds and deletions.
+- `su_link/object_registry.rb`: in-memory index of panels, containers, and drillings; reload and delete helpers.
+- `su_link/objects/base_object.rb`: shared base class and `SketchupLink` dictionary name.
+- `su_link/objects/panel_face.rb`: canonical 6 numbered faces (`1..6`), 2D-to-3D face coordinates, edge validation.
+- `su_link/objects/panel.rb`: panel geometry, inset edge banding, 3D hole cutting, drilling/hole markup, 90° rotation.
+- `su_link/objects/drilling.rb`: `Drilling` model and `SketchupLinkDrillings` persistence.
+- `su_link/objects/panel_container.rb`, `su_link/objects/panel_color.rb`: container group wrapper (with origin construction point so empty containers survive) and colors.
+- `su_link/observers.rb`: `AppObserver`, `ModelObserver`, `EntitiesObserver`, `SelectionObserver`.
+- `su_link/sync_queue.rb`: main-thread snapshotter and worker-thread HTTP sync queue.
+- `su_link/selection_notifier.rb`: debounced worker thread reporting selection to the C# server.
+- `su_link/project_sync.rb`: active project tracking and container snapshots.
+- `su_link/layout_exporter.rb`: native SketchUp LayOut (`.layout`) generator (A4 landscape summary specification + 3D model viewport + per-unique-panel drilling maps with unfolded edge strips, edge banding colors, and hole coordinates table).
+- `su_link/commands/`: one handler per protocol command (`open_session`, `close_session`,
+  `add_panel`, `add_panels_batch`, `add_panel_container`, `move_to_container`,
+  `list_objects`, `get_object`, `update_object`, `delete_object`,
+  `get_selected_panel_container`, `load_project`, `unload_project`, `save_project`,
+  `create_project_panel_container`, `add_project_panel`, `select_object`,
+  `set_object_visibility`, `copy_project_panel_container`, `rotate_panel`,
+  `sync_panel_drillings`, `export_layout_drawing`).
 
 New object types inherit from `SketchupLink::BaseObject`, write their state in
 `save_attributes(group)`, and need an import branch in `ObjectRegistry#import_entity`.
 
 ### C# server
 
-- `Data/ProjectEntity.cs`, `Data/PanelContainerEntity.cs`, `Data/PanelEntity.cs`: EF Core
-  entities stored in the database.
-- `Data/SketchupLinkDbContext.cs`: the `DbContext`; tables and columns are snake_case
-  (`EFCore.NamingConventions`).
-- `Data/Migrations/`: EF Core migrations, applied at startup (`Database.MigrateAsync`).
-- `Services/ProjectRepository.cs`: EF Core LINQ only. Loads projects with
-  `Include`/`ThenInclude` (split query) and builds the container tree in memory. All
-  writes go through one tree writer: container rows (parents first) and panel rows are
-  upserted with the containers of the involved projects tracked in memory (parents,
-  root project, sibling positions), then deletions run with `ExecuteDeleteAsync`.
-  `SavePanelContainerAsync` saves one container with its content (stale descendants
-  removed), `ReplacePanelContainersAsync` makes the project equal to a SketchUp snapshot,
-  `ApplyChangesAsync` applies a sync-queue batch.
+- `Data/Model/ProjectEntity.cs`, `PanelContainerEntity.cs`, `PanelEntity.cs`,
+  `DrillingEntity.cs`: EF Core entities stored in PostgreSQL.
+- `Data/SketchupLinkDbContext.cs`: `DbContext` with snake_case naming
+  (`EFCore.NamingConventions`) and `jsonb` columns for `faces_json` and `holes_json`.
+- `Data/Migrations/`: EF Core migrations, applied automatically at startup
+  (`Database.MigrateAsync`).
+- `Model/SketchupObjects/`: shared `SketchUpObject` base type with `Panel`,
+  `PanelContainer`, `PanelFace`, and `Drilling` models (`object_type` polymorphic JSON).
+- `Model/BridgeResponses/`: typed response records for bridge commands.
+- `BridgeCommands/`: command classes implementing bridge operations (each exposes
+  `ExecuteAsync(session)`).
+- `Services/ProjectRepository.cs`: EF Core LINQ only. Loads projects with split
+  queries and builds container trees in memory. Handles tree upserts, snapshot
+  replacement, sync-queue batches, panel face updates, and drilling CRUD/apply.
 - `Services/ProjectStore.cs`: `SourceCache<ProjectResponse, string>` of immutable
-  snapshots with a derived summary cache (`Connect().Transform(...).AsObservableCache()`).
-  Subscribe to `ProjectStore.Connect()` to react to changes; `ProjectStoreInitializer`
-  applies migrations, loads the data at startup and logs change sets.
-- `Services/ProjectService.cs`: reads from the store; writes to PostgreSQL first, then
-  refreshes the changed projects in the store. `LoadProjectAsync` sends a project to
-  SketchUp; `SaveProjectAsync` validates a snapshot and replaces the project;
-  `ApplySketchupChangesAsync` applies sync-queue batches. Writes are serialized, so a save and an automatic sync never interleave.
-- `Commands/LoadProjectCommand.cs`, `Commands/SaveProjectCommand.cs`: the
-  `load_project` and `save_project` bridge commands.
+  snapshots with a derived summary cache; initialized by `ProjectStoreInitializer`.
+- `Services/ProjectService.cs`: reads from `ProjectStore`, serializes writes to
+  PostgreSQL first, then refreshes affected projects in the store and coordinates
+  bridge calls to SketchUp.
+- `Services/DrillingPatternGenerator.cs`: generates functional marking lines and holes
+  for **Hettich Rastex 15** (`rastex15_cam`, `rastex15_edge`, `rastex15_bolt`),
+  **wooden dowels / шканты** (`dowel_edge`, `dowel_face`), **System Master 32**
+  (`master32_rastex_dowel_edge`, `master32_rastex_dowel_face`, `master32_row`), and
+  `custom` layouts, with optional paired cam + edge entry generation and face bounds
+  validation.
+- `Services/SyncStatusService.cs`, `Services/SketchupSelectionService.cs`: Rx
+  `BehaviorSubject` streams pushed to the WebUI over SSE.
+- `Services/SketchupBridgeClient.cs`, `SketchUpSession.cs`: managed TCP bridge
+  session and command execution.
+- `Middleware/ApiExceptionHandler.cs`: translates domain/bridge errors to RFC 7807
+  `ProblemDetails`.
 - `Api/ProjectEndpoints.cs`, `Api/SketchupEventEndpoints.cs`: Minimal API routes.
 
-Tables (`DELETE` cascades from projects to containers, from a container to its nested
-containers and panels):
+Tables (`DELETE` cascades from `projects` → `panel_containers` → nested containers /
+`panels` → `drillings`):
 
 ```text
 projects          (id, name, created_at, updated_at)
-panel_containers  (id, project_id → projects, parent_container_id → panel_containers (null at the top),
+panel_containers  (id, project_id → projects, parent_container_id → panel_containers (null at top),
                    position, name, color, transformation double precision[], updated_at)
 panels            (id, container_id → panel_containers, position,
-                   width_mm, height_mm, thickness_mm, x_mm, y_mm, z_mm,
-                   transformation double precision[], updated_at)
+                   width_mm, height_mm, thickness_mm, faces_json jsonb,
+                   x_mm, y_mm, z_mm, transformation double precision[], updated_at)
+drillings         (id, panel_id → panels, position, name, face_number, preset, applied,
+                   line_start_u_mm, line_start_v_mm, line_end_u_mm, line_end_v_mm,
+                   holes_json jsonb, updated_at)
+layout_drawings   (id, project_id → projects, name, file_name, page_format,
+                   page_count, unique_panel_count, total_panel_count, total_hole_count,
+                   size_bytes, content bytea, created_at, updated_at)
 ```
 
 `project_id` of a nested container is the project of its outermost container.
 `transformation` holds the 16 values of `Geom::Transformation#to_a` (inches): the
-placement in the parent container (in the model for a top-level container).
-The `ContainersSchema` migration replaced the old `panel_groups` schema: saved groups
-and panels were dropped, projects kept.
+placement in the parent container (or in the model for a top-level container).
 
-Add a migration after changing the entities:
+Add a migration after changing entities:
 
 ```powershell
 cd .\client\SketchupLink.Client
@@ -237,32 +301,63 @@ PostgreSQL is unavailable. Migrations are applied automatically at startup.
 
 ## Start
 
+### Quick launch (Windows + SketchUp 2023)
+
+Make sure Docker Desktop (Linux containers) is running if the Vue assets need to be
+rebuilt, then run:
+
+```powershell
+.\scripts\start-all.ps1 -KeepAlive
+# options: -NoBuild (skip dotnet build), -SkipCopyPlugin
+```
+
+`start-all.ps1` enforces the required startup order:
+
+1. Copies `plugin/sketchup_link.rb` and `plugin/su_link/` to SketchUp 2023's
+   `Plugins` folder (`.agents/skills/copy-plugin-to-su/scripts/copy_plugin.ps1`).
+2. Starts PostgreSQL (`127.0.0.1:5434`) if needed and launches `SketchupLink.Client`
+   in a PowerShell window, waiting until `http://127.0.0.1:43126/` is listening
+   (`.agents/skills/start-stop-client/scripts/control_client.ps1`).
+3. Launches SketchUp 2023 with the local command bridge enabled and the **Panel
+   Containers** dialog open (`.agents/skills/start-stop-su/scripts/control_su.ps1`).
+
+> `SketchupLink.Client` must be listening on `http://127.0.0.1:43126/` **before**
+> SketchUp opens the `Panel Containers` (`HtmlDialog`) window; otherwise the page
+> fails to load.
+
+### Manual start
+
 1. Start PostgreSQL: `.\scripts\postgres.ps1 start`.
 2. Copy `plugin/sketchup_link.rb` and the `plugin/su_link` folder to your SketchUp
    `Plugins` folder, preserving the folder structure, then restart SketchUp.
-3. Choose **Extensions > Start Local Command Bridge**.
-4. Start Docker Desktop with Linux containers (used to build the Vue assets; Node.js
+3. Start Docker Desktop with Linux containers (used to build the Vue assets; Node.js
    is not installed on Windows), then run the C# application.
-5. Choose **Extensions > Panel Containers** to open the server-hosted Vue page: the list
-   of projects in the database. Create a project, select a PanelContainer (or anything in
-   it) in SketchUp and press **Сохранить выбранный в SU контейнер** (the outermost
-   container is saved with its content); press **Загрузить в SketchUp** to load a project
-   into the active model, or **Сохранить** to write the project from the model to the
-   server. The current project is shown in its own block (remembered between openings;
-   `?project=<id>` opens a given one) as a tree of containers. **+ Контейнер** at the top
-   creates an empty top-level container at the model origin. Each container can be
-   expanded to its panels and nested containers and has **+ Панель** (a panel of the
-   given size in mm, to the right of its panels), **+ Контейнер** (a nested container)
-   and **Копировать** (a deep copy — a template — next to it). Clicking a container or
-   panel at any level selects it in SketchUp. Move objects in SketchUp and the positions
-   are synced.
-   Changes made in SketchUp to objects of a project are sent to the server right
-   after each operation; the indicator and the status bar show what is being saved.
+4. In SketchUp, choose **Extensions > Start Local Command Bridge**.
+5. Choose **Extensions > Panel Containers** to open the server-hosted Vue page:
+   - **Projects:** create, rename (`✎`), **Загрузить** into SketchUp,
+     **Выгрузить** from SketchUp (keeps DB data), **Сохранить** from the model, or
+     delete. The selected project is remembered in `localStorage` (`?project=<id>`
+     opens a specific one).
+   - **Panel containers:** **Добавить контейнер** (top-level at origin),
+     **Сохранить выбранный в SU контейнер** (saves the outermost selected container),
+     rename, add nested container (`+`), **Копировать** (deep-copy template), toggle
+     visibility (eye icon), or delete.
+   - **Panels:** add panels (`Ш × В × Т` in mm), view cut dimensions (`пил`, net of
+     edge banding), toggle edge banding per edge (`Ш1`, `Ш2`, `В1`, `В2`, `+4`, `×`)
+     with thickness presets (`0.4`, `1`, `2` mm or custom `0.1–50` mm), rotate in place
+     by `90°` (`X`, `Y`, `Z`; `Shift+click` for `-90°`), and toggle visibility.
+   - **Drillings (Присадка):** expand a panel to add/edit drillings (Hettich Rastex
+     15, dowels, Master 32, or custom) with live 2D face preview, per-hole editing,
+     and apply/unapply controls to cut or revert 3D holes in SketchUp.
+   - **Bidirectional selection & auto-sync:** clicking a container, panel, drilling,
+     or hole selects it in SketchUp; selecting an object in SketchUp highlights and
+     expands it in the tree. Edits in SketchUp sync automatically; the header badge
+     and bottom status bar report sync status in real time.
 
-The bridge listens only on `127.0.0.1:43125`. It accepts a limited JSON command
-set and does not evaluate arbitrary Ruby code. Session tokens are generated by
-SketchUp, kept privately by the client session, expire after eight hours, and
-are revoked when the session closes.
+The bridge listens only on `127.0.0.1:43125`. It accepts a limited JSON command set
+and does not evaluate arbitrary Ruby code. Session tokens are generated by SketchUp,
+kept privately by the client session, expire after eight hours, and are revoked when
+the session closes.
 
 ## Build and run the C# client
 
@@ -278,31 +373,57 @@ dotnet run --project .\client\SketchupLink.Client\SketchupLink.Client.csproj -- 
 The app serves the Vue page and Minimal API at `http://127.0.0.1:43126`.
 OpenAPI is available at `/openapi/v1.json`.
 
-| Route                                              | Description                                         |
-|----------------------------------------------------|-----------------------------------------------------|
-| `GET /api/projects`                                | Projects in the database (from the DynamicData store) |
-| `POST /api/projects`                               | Create an empty project: `{ "name": "..." }`        |
-| `GET /api/projects/{id}`                           | A project with its PanelContainer tree and panels   |
-| `DELETE /api/projects/{id}`                        | Delete a project from PostgreSQL (the model is not changed) |
-| `POST /api/projects/{id}/save-selected-panel-container` | Save the outermost PanelContainer of the SketchUp selection (with content) into the project |
-| `POST /api/projects/{id}/load`                     | LoadProject: create the project in SketchUp         |
-| `POST /api/projects/{id}/panel-containers`         | Create an empty PanelContainer in SketchUp: `{ "name": "...", "parent_id": "..." }` (both optional; `parent_id` makes it nested) |
-| `POST /api/projects/{id}/panel-containers/{containerId}/panels` | Add a panel: `{ "width_mm", "height_mm", "thickness_mm" }` |
-| `POST /api/projects/{id}/panel-containers/{containerId}/copy` | Deep-copy a PanelContainer (template): new IDs, same content, next to the original |
-| `POST /api/projects/{id}/save`                     | Save: write the project from SketchUp, enable auto-sync |
-| `POST /api/sketchup/changes`                       | A batch from the plugin's sync queue: `panel_container` / `panel` upserts, `deleted` |
-| `POST /api/sketchup/select`                        | Select a PanelContainer or panel in SketchUp: `{ "id": "..." }` |
-| `GET /api/sketchup/sync-status`                    | Current sync status |
-| `GET /api/sketchup/sync-status/stream`             | Server-Sent Events: sync status changes (`event: status`) |
+### HTTP API routes
+
+| Route                                                                  | Description |
+|------------------------------------------------------------------------|-------------|
+| `GET /api/projects`                                                    | List projects in PostgreSQL (from the DynamicData store) |
+| `POST /api/projects`                                                   | Create an empty project: `{ "name": "..." }` |
+| `GET /api/projects/{id}`                                               | Get a project with its `PanelContainer` tree, panels, and drillings |
+| `DELETE /api/projects/{id}`                                            | Delete a project from PostgreSQL (the SketchUp model is not changed) |
+| `POST /api/projects/{id}/save-properties`                              | Rename a project: `{ "name": "..." }` |
+| `POST /api/projects/{id}/save`                                         | Write the project from SketchUp and enable auto-sync |
+| `POST /api/projects/{id}/load`                                         | Load the project (containers, panels, banding, drillings) into SketchUp |
+| `POST /api/projects/{id}/unload`                                       | Remove the project from SketchUp without deleting it from PostgreSQL |
+| `GET /api/projects/{id}/layout-drawings`                               | List saved LayOut (`.layout`) drawings of a project stored in PostgreSQL |
+| `POST /api/projects/{id}/layout-drawings`                              | Generate a LayOut drawing (A4 spec + 3D view + deduplicated panel drilling maps), store in PostgreSQL, and optionally open in LayOut |
+| `GET /api/projects/{id}/layout-drawings/{drawingId}/download`          | Download a saved `.layout` file from PostgreSQL |
+| `POST /api/projects/{id}/layout-drawings/{drawingId}/open`             | Extract a saved `.layout` file from PostgreSQL and open it in SketchUp LayOut |
+| `DELETE /api/projects/{id}/layout-drawings/{drawingId}`                | Delete a saved LayOut drawing from PostgreSQL |
+| `POST /api/projects/{id}/save-selected-panel-container`                | Save the outermost `PanelContainer` of the SketchUp selection into the project |
+| `POST /api/projects/{id}/panel-containers`                             | Create an empty `PanelContainer` in SketchUp: `{ "name", "parent_id" }` (both optional) |
+| `POST /api/projects/{id}/panel-containers/{containerId}/save-properties` | Rename a `PanelContainer` in PostgreSQL and (if loaded) in SketchUp |
+| `DELETE /api/projects/{id}/panel-containers/{containerId}`             | Delete a `PanelContainer` (and its subtree) from SketchUp and PostgreSQL |
+| `POST /api/projects/{id}/panel-containers/{containerId}/copy`          | Deep-copy a `PanelContainer` (template) with new IDs next to the original |
+| `POST /api/projects/{id}/panel-containers/{containerId}/panels`        | Add a panel: `{ "width_mm", "height_mm", "thickness_mm" }` |
+| `POST /api/projects/{id}/panel-containers/{containerId}/panels/{panelId}/faces` | Update edge banding on faces `1..4` (`Ш1`, `Ш2`, `В1`, `В2`) and rebuild panel |
+| `POST /api/projects/{id}/panel-containers/{containerId}/panels/{panelId}/rotate` | Rotate a panel in place around `x`, `y`, or `z` (`angle_deg`, default `90`) |
+| `POST /api/projects/{id}/panel-containers/{containerId}/panels/{panelId}/move` | Move a panel to exact `(x_mm, y_mm, z_mm)` relative to its container |
+| `GET /api/projects/{id}/drillings`                                     | List drillings of a project (optional `?panel_id=...` filter) |
+| `POST /api/projects/{id}/drillings`                                    | Create a drilling (preset or custom) on face `1..6` and sync to SketchUp |
+| `PUT /api/projects/{id}/drillings/{drillingId}`                        | Update a drilling's name, face, marking line, and holes |
+| `POST /api/projects/{id}/drillings/{drillingId}/apply`                 | Apply (`applied: true`, cut 3D holes) or unapply a drilling |
+| `POST /api/projects/{id}/panels/{panelId}/drillings/apply`             | Apply or unapply all drillings of a panel |
+| `DELETE /api/projects/{id}/drillings/{drillingId}`                     | Delete a drilling and rebuild the panel in SketchUp |
+| `POST /api/sketchup/changes`                                           | Batch from the plugin's sync queue (`panel_container` / `panel` upserts, `deleted`) |
+| `POST /api/sketchup/select`                                            | Select a container, panel, drilling, or hole (`<drilling_id>:hole:<index>`) in SketchUp |
+| `POST /api/sketchup/visibility`                                        | Hide, show, or toggle visibility of a container or panel: `{ "id", "visible" }` |
+| `GET /api/sketchup/sync-status`                                        | Current synchronization status |
+| `GET /api/sketchup/sync-status/stream`                                 | Server-Sent Events: sync status updates (`event: status`) |
+| `POST /api/sketchup/selection`                                         | Receive current SketchUp selection from `SelectionObserver` |
+| `GET /api/sketchup/selection`                                          | Current SketchUp selection (`object_id`, `project_id`) |
+| `GET /api/sketchup/selection/stream`                                   | Server-Sent Events: SketchUp selection updates (`event: selection`) |
 
 Example requests are in `client/SketchupLink.Client/Projects.http`.
-The page never connects directly to SketchUp.
+The Vue page never connects directly to SketchUp.
 
-Vue sources are in `client/SketchupLink.WebUI`. The MSBuild target builds them
-with the `node:22-alpine` Docker image and copies the production assets into the
-ASP.NET `wwwroot`.
+Vue sources are in `client/SketchupLink.WebUI` (`App.vue`, `ContainerNode.vue`,
+`PanelDrillings.vue`). The MSBuild target builds them with the `node:22-alpine`
+Docker image and copies the production assets into the ASP.NET `wwwroot`.
 
-In the client console, enter:
+### Console client
+
+In the interactive `SU>` console, enter:
 
 ```text
 add-panel 600 400 18
@@ -318,26 +439,37 @@ delete-all
 benchmark-panels 100
 ```
 
-Use `exit` to close the client session.
+Use `exit` (or `Ctrl+C`) to close the client session gracefully.
 
 `SketchUpSession` creates and closes the bridge session and stores the token
-internally. Bridge operations are command classes under
-`client/SketchupLink.Client/Commands`; every command exposes `ExecuteAsync(session)`.
-The C# client models bridge responses with a shared `SketchUpObject` base type
-and concrete `Panel` and `PanelContainer` records, selected by the `object_type`
-field in JSON.
+internally. Bridge operations live under
+`client/SketchupLink.Client/BridgeCommands`; every command exposes
+`ExecuteAsync(session)`.
 
 `PanelContainer` owns a SketchUp group and contains panel IDs and nested container
-IDs. Create it with `add_panel_container` (optionally pass existing `panel_ids` /
+IDs. Create it with `add_panel_container` (optionally passing existing `panel_ids` /
 `container_ids` to move into it and a parent `container_id`), or pass `container_id`
 when adding panels. A container color is a `#RRGGBB` color or an RGB array and is
 applied to all faces of its own panels; panels outside containers are grey `#BDBDBD`.
 
 Choose **Extensions > Stop Local Command Bridge** when finished.
 
+## Test cabinet scripts
+
+Three PowerShell scripts under `scripts/` generate a sample 600×500×720 mm cabinet
+with edge banding and System Master 32 drillings (Hettich Rastex 15 + Ø8 dowels):
+
+- `.\scripts\create-test-tumba.ps1` — builds the cabinet via the HTTP API with a
+  running SketchUp bridge.
+- `.\scripts\create-test-tumba-db.ps1` — populates PostgreSQL directly through the
+  HTTP API without needing SketchUp running (pass `-LoadToSketchup` to load it
+  afterward).
+- `.\scripts\create-test-tumba-su.ps1` — creates the cabinet directly over the
+  SketchUp TCP bridge (`127.0.0.1:43125`) and syncs its drillings.
+
 ## Default panel
 
-**Extensions > Create Default Panel** uses the defaults in `sketchup_link.rb`:
+**Extensions > Create Default Panel** uses the defaults in `plugin/sketchup_link.rb`:
 
 ```ruby
 DEFAULT_WIDTH_MM = 600

@@ -12,7 +12,7 @@ using SketchupLink.Client.Data;
 namespace SketchupLink.Client.Data.Migrations
 {
     [DbContext(typeof(SketchupLinkDbContext))]
-    [Migration("20261229053734_Initial")]
+    [Migration("20261230110914_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -25,6 +25,65 @@ namespace SketchupLink.Client.Data.Migrations
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
+            modelBuilder.Entity("SketchupLink.Client.Data.CutoutEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("id");
+
+                    b.Property<bool>("Applied")
+                        .HasColumnType("boolean")
+                        .HasColumnName("applied");
+
+                    b.Property<int>("FaceNumber")
+                        .HasColumnType("integer")
+                        .HasColumnName("face_number");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<string>("PanelId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("panel_id");
+
+                    b.Property<int>("Position")
+                        .HasColumnType("integer")
+                        .HasColumnName("position");
+
+                    b.Property<string>("Preset")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("preset");
+
+                    b.Property<int>("ReferenceEdge")
+                        .HasColumnType("integer")
+                        .HasColumnName("reference_edge");
+
+                    b.Property<string>("ShapesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("shapes_json");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_cutouts");
+
+                    b.HasIndex("PanelId", "Position")
+                        .HasDatabaseName("ix_cutouts_panel_id_position");
+
+                    b.ToTable("cutouts", (string)null);
+                });
+
             modelBuilder.Entity("SketchupLink.Client.Data.DrillingEntity", b =>
                 {
                     b.Property<string>("Id")
@@ -35,6 +94,10 @@ namespace SketchupLink.Client.Data.Migrations
                     b.Property<bool>("Applied")
                         .HasColumnType("boolean")
                         .HasColumnName("applied");
+
+                    b.Property<double?>("EdgeOffsetMm")
+                        .HasColumnType("double precision")
+                        .HasColumnName("edge_offset_mm");
 
                     b.Property<int>("FaceNumber")
                         .HasColumnType("integer")
@@ -83,6 +146,10 @@ namespace SketchupLink.Client.Data.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("preset");
 
+                    b.Property<int?>("ReferenceEdge")
+                        .HasColumnType("integer")
+                        .HasColumnName("reference_edge");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("updated_at");
@@ -94,6 +161,92 @@ namespace SketchupLink.Client.Data.Migrations
                         .HasDatabaseName("ix_drillings_panel_id_position");
 
                     b.ToTable("drillings", (string)null);
+                });
+
+            modelBuilder.Entity("SketchupLink.Client.Data.LayoutDrawingContentEntity", b =>
+                {
+                    b.Property<string>("LayoutDrawingId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("layout_drawing_id");
+
+                    b.Property<byte[]>("Content")
+                        .IsRequired()
+                        .HasColumnType("bytea")
+                        .HasColumnName("content");
+
+                    b.HasKey("LayoutDrawingId")
+                        .HasName("pk_layout_drawing_contents");
+
+                    b.ToTable("layout_drawing_contents", (string)null);
+                });
+
+            modelBuilder.Entity("SketchupLink.Client.Data.LayoutDrawingEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("FileName")
+                        .IsRequired()
+                        .HasMaxLength(260)
+                        .HasColumnType("character varying(260)")
+                        .HasColumnName("file_name");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
+                    b.Property<int>("PageCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("page_count");
+
+                    b.Property<string>("PageFormat")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("page_format");
+
+                    b.Property<string>("ProjectId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("project_id");
+
+                    b.Property<int>("SizeBytes")
+                        .HasColumnType("integer")
+                        .HasColumnName("size_bytes");
+
+                    b.Property<int>("TotalHoleCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("total_hole_count");
+
+                    b.Property<int>("TotalPanelCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("total_panel_count");
+
+                    b.Property<int>("UniquePanelCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("unique_panel_count");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.HasKey("Id")
+                        .HasName("pk_layout_drawings");
+
+                    b.HasIndex("ProjectId", "CreatedAt")
+                        .HasDatabaseName("ix_layout_drawings_project_id_created_at");
+
+                    b.ToTable("layout_drawings", (string)null);
                 });
 
             modelBuilder.Entity("SketchupLink.Client.Data.PanelContainerEntity", b =>
@@ -239,6 +392,18 @@ namespace SketchupLink.Client.Data.Migrations
                     b.ToTable("projects", (string)null);
                 });
 
+            modelBuilder.Entity("SketchupLink.Client.Data.CutoutEntity", b =>
+                {
+                    b.HasOne("SketchupLink.Client.Data.PanelEntity", "Panel")
+                        .WithMany()
+                        .HasForeignKey("PanelId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_cutouts_panels_panel_id");
+
+                    b.Navigation("Panel");
+                });
+
             modelBuilder.Entity("SketchupLink.Client.Data.DrillingEntity", b =>
                 {
                     b.HasOne("SketchupLink.Client.Data.PanelEntity", "Panel")
@@ -249,6 +414,30 @@ namespace SketchupLink.Client.Data.Migrations
                         .HasConstraintName("fk_drillings_panels_panel_id");
 
                     b.Navigation("Panel");
+                });
+
+            modelBuilder.Entity("SketchupLink.Client.Data.LayoutDrawingContentEntity", b =>
+                {
+                    b.HasOne("SketchupLink.Client.Data.LayoutDrawingEntity", "LayoutDrawing")
+                        .WithOne("BinaryContent")
+                        .HasForeignKey("SketchupLink.Client.Data.LayoutDrawingContentEntity", "LayoutDrawingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_layout_drawing_contents_layout_drawings_layout_drawing_id");
+
+                    b.Navigation("LayoutDrawing");
+                });
+
+            modelBuilder.Entity("SketchupLink.Client.Data.LayoutDrawingEntity", b =>
+                {
+                    b.HasOne("SketchupLink.Client.Data.ProjectEntity", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_layout_drawings_projects_project_id");
+
+                    b.Navigation("Project");
                 });
 
             modelBuilder.Entity("SketchupLink.Client.Data.PanelContainerEntity", b =>
@@ -281,6 +470,11 @@ namespace SketchupLink.Client.Data.Migrations
                         .HasConstraintName("fk_panels_panel_containers_container_id");
 
                     b.Navigation("Container");
+                });
+
+            modelBuilder.Entity("SketchupLink.Client.Data.LayoutDrawingEntity", b =>
+                {
+                    b.Navigation("BinaryContent");
                 });
 
             modelBuilder.Entity("SketchupLink.Client.Data.PanelContainerEntity", b =>

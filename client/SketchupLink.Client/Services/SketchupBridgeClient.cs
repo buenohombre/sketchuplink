@@ -123,6 +123,17 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
             return true;
         }, cancellationToken);
 
+    public Task SyncPanelCutoutsAsync(
+        string panelId,
+        IReadOnlyList<Cutout> cutouts,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(async session =>
+        {
+            await new SyncPanelCutoutsCommand(panelId, cutouts)
+                .ExecuteAsync(session, cancellationToken);
+            return true;
+        }, cancellationToken);
+
     public Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new DeleteObjectCommand(id).ExecuteAsync(session, cancellationToken),
@@ -138,6 +149,14 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
     public Task<bool> SetObjectVisibilityAsync(string id, bool? visible, CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new SetObjectVisibilityCommand(id, visible).ExecuteAsync(session, cancellationToken),
+            cancellationToken);
+
+    public Task<ExportLayoutDrawingBridgeResult> ExportLayoutDrawingAsync(
+        LayoutDrawingSpec spec,
+        string? outputPath,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(
+            session => new ExportLayoutDrawingCommand(spec, outputPath).ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
     private static async Task<T> WithSessionAsync<T>(

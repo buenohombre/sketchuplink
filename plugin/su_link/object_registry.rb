@@ -8,6 +8,49 @@ module SketchupLink
     def initialize
       @objects = {}
       @drillings = {}
+      @cutouts = {}
+    end
+
+    def cutouts
+      @cutouts.values
+    end
+
+    def find_cutout(id)
+      @cutouts[id]
+    end
+
+    def cutouts_for_panel(panel_id)
+      @cutouts.values
+              .select { |cutout| cutout.panel_id == panel_id }
+              .sort_by { |cutout| [cutout.position, cutout.id] }
+    end
+
+    def set_panel_cutouts(panel_id, new_cutouts, model = Sketchup.active_model)
+      old_ids = @cutouts.values.select { |c| c.panel_id == panel_id }.map(&:id)
+      old_ids.each do |old_id|
+        @cutouts.delete(old_id)
+        Cutout.delete_from_model(model, old_id)
+      end
+
+      new_cutouts.each do |cutout|
+        @cutouts[cutout.id] = cutout
+        Cutout.save_to_model(model, cutout)
+      end
+    end
+
+    def upsert_cutout(cutout, model = Sketchup.active_model)
+      @cutouts[cutout.id] = cutout
+      Cutout.save_to_model(model, cutout)
+      cutout
+    end
+
+    def remove_cutouts_for_panel(panel_id, model = Sketchup.active_model)
+      ids = @cutouts.values.select { |c| c.panel_id == panel_id }.map(&:id)
+      ids.each do |cutout_id|
+        @cutouts.delete(cutout_id)
+        Cutout.delete_from_model(model, cutout_id)
+      end
+      ids
     end
 
     def drillings
@@ -134,8 +177,12 @@ module SketchupLink
     def reload_from_model(model)
       @objects.clear
       @drillings.clear
+      @cutouts.clear
       Drilling.load_all_from_model(model).each do |drilling|
         @drillings[drilling.id] = drilling
+      end
+      Cutout.load_all_from_model(model).each do |cutout|
+        @cutouts[cutout.id] = cutout
       end
       SketchupLink.observe_entities(model.entities)
       model.entities.grep(Sketchup::Group).each do |group|
@@ -227,6 +274,7 @@ module SketchupLink
       ids.each do |id|
         @objects.delete(id)
         @drillings.delete_if { |_drilling_id, drilling| drilling.panel_id == id }
+        @cutouts.delete_if { |_cutout_id, cutout| cutout.panel_id == id }
       end
       object.parent_container&.remove_child(object.id)
       ids
@@ -240,7 +288,10 @@ module SketchupLink
 
       model = Sketchup.active_model
       ids = forget_object(object)
-      ids.each { |panel_id| remove_drillings_for_panel(panel_id, model) }
+      ids.each do |panel_id|
+        remove_drillings_for_panel(panel_id, model)
+        remove_cutouts_for_panel(panel_id, model)
+      end
       object.erase(start_operation: start_operation)
       ids
     end

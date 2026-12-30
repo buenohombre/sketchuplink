@@ -1,6 +1,7 @@
 <script setup>
 import { computed, inject } from 'vue'
 import PanelDrillings from './PanelDrillings.vue'
+import PanelCutouts from './PanelCutouts.vue'
 
 // One PanelContainer of the current project: its card, panels and nested containers.
 // Rendered recursively; state and actions come from App.vue (provide 'containerTree').
@@ -59,16 +60,45 @@ const edgePreviewStyle = (panel) => {
     borderRightStyle: styleFor(e4),
   }
 }
+const EDGE_CYCLE_ORDER = [1, 2, 3, 4] // Ш1 -> Ш2 -> В1 -> В2
+const EDGE_CODES = { 1: 'Ш1', 2: 'Ш2', 3: 'В1', 4: 'В2' }
+
+const selectedEdgeFace = (panel) => {
+  const prefix = `${panel.id}:face:`
+  if (!tree.selectedObjectId?.startsWith(prefix)) return null
+  const num = Number(tree.selectedObjectId.slice(prefix.length))
+  return EDGE_CYCLE_ORDER.includes(num) ? num : null
+}
+
+const cycleSelectEdgeFace = (panel) => {
+  const current = selectedEdgeFace(panel)
+  const idx = current == null ? -1 : EDGE_CYCLE_ORDER.indexOf(current)
+  const nextFace = EDGE_CYCLE_ORDER[(idx + 1) % EDGE_CYCLE_ORDER.length]
+  tree.select(`${panel.id}:face:${nextFace}`)
+}
+
 const edgePreviewTitle = (panel) => {
   const active = tree.panelEdgeFaces(panel)
     .filter((face) => face.edge_mm != null)
     .map((face) => `${face.number} (${face.code}): ${tree.formatEdge(face.edge_mm)} мм`)
-  return active.length ? `Кромка: ${active.join(', ')}` : 'Без кромки'
+  const edgeSummary = active.length ? `Кромка: ${active.join(', ')}` : 'Без кромки'
+  const current = selectedEdgeFace(panel)
+  const next = EDGE_CYCLE_ORDER[(current == null ? 0 : (EDGE_CYCLE_ORDER.indexOf(current) + 1) % EDGE_CYCLE_ORDER.length)]
+  const cycleHint = current != null
+    ? `Выбрана грань ${current} (${EDGE_CODES[current]}) в SketchUp · клик: выбрать ${next} (${EDGE_CODES[next]})`
+    : 'Клик: по очереди выделять грани в SketchUp (Ш1 → Ш2 → В1 → В2)'
+  return `${edgeSummary}\n${cycleHint}`
 }
 
 const drillingStats = (panel) => {
   const list = tree.drillingsForPanel(panel.id)
   const applied = list.filter((d) => d.applied).length
+  return { total: list.length, applied }
+}
+
+const cutoutStats = (panel) => {
+  const list = tree.cutoutsForPanel(panel.id)
+  const applied = list.filter((c) => c.applied).length
   return { total: list.length, applied }
 }
 </script>
@@ -151,6 +181,15 @@ const drillingStats = (panel) => {
             <path d="M8 3v10" />
             <path d="M3 8h10" />
           </svg>
+        </button>
+        <button
+          class="button button-secondary button-small"
+          type="button"
+          :disabled="!!tree.busy"
+          title="Создать чертёж LayOut для этого контейнера и сохранить в PostgreSQL"
+          @click="tree.generateLayoutDrawing(container)"
+        >
+          {{ tree.busy === `layout:${container.id}` ? 'LayOut…' : 'LayOut' }}
         </button>
         <button
           class="button button-secondary button-small"
@@ -285,6 +324,7 @@ const drillingStats = (panel) => {
                 <th scope="col">Кромка</th>
                 <th scope="col">Поворот 90°</th>
                 <th scope="col">Присадка</th>
+                <th scope="col">Вырезы</th>
                 <th scope="col" class="panel-vis-col" aria-label="Видимость"></th>
               </tr>
             </thead>
@@ -293,7 +333,7 @@ const drillingStats = (panel) => {
               <tr
                 :data-object-id="panel.id"
                 :class="{
-                  current: tree.selectedObjectId === panel.id,
+                  current: tree.selectedObjectId === panel.id || selectedEdgeFace(panel) !== null,
                   hidden: !!tree.hiddenObjects[panel.id],
                   'panel-updating': !!tree.panelBusy[panel.id],
                 }"
@@ -315,18 +355,31 @@ const drillingStats = (panel) => {
                 </td>
                 <td class="edge-cell-td">
                   <div class="edge-cell">
-                    <span
-                      class="edge-preview"
-                      :style="edgePreviewStyle(panel)"
+                    <button
+                      class="edge-preview-btn"
+                      :class="selectedEdgeFace(panel) ? `selected-face-${selectedEdgeFace(panel)}` : ''"
+                      type="button"
                       :title="edgePreviewTitle(panel)"
-                      aria-hidden="true"
-                    ></span>
+                      :aria-label="selectedEdgeFace(panel)
+                        ? `Выделена грань ${EDGE_CODES[selectedEdgeFace(panel)]}; нажать для выделения следующей грани`
+                        : 'По очереди выделять грани в SketchUp: Ш1, Ш2, В1, В2'"
+                      @click.stop="cycleSelectEdgeFace(panel)"
+                    >
+                      <span
+                        class="edge-preview"
+                        :style="edgePreviewStyle(panel)"
+                        aria-hidden="true"
+                      ></span>
+                    </button>
                     <div class="edge-buttons" role="group" aria-label="Кромка по граням панели (1–4)">
                       <button
                         v-for="face in tree.panelEdgeFaces(panel)"
                         :key="face.number"
                         class="edge-btn"
-                        :class="face.edge_mm != null ? ['has-edge', `tier-${tree.edgeTier(face.edge_mm)}`] : 'no-edge'"
+                        :class="[
+                          face.edge_mm != null ? ['has-edge', `tier-${tree.edgeTier(face.edge_mm)}`] : 'no-edge',
+                          { 'is-selected-face': selectedEdgeFace(panel) === face.number },
+                        ]"
                         type="button"
                         :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
                         :title="face.edge_mm != null
@@ -396,20 +449,42 @@ const drillingStats = (panel) => {
                   <button
                     class="drilling-toggle-btn"
                     :class="{
-                      open: !!tree.panelExpanded[panel.id],
+                      open: tree.panelExpanded[panel.id] === 'drillings',
                       'has-drillings': drillingStats(panel).total > 0,
                       'all-applied': drillingStats(panel).total > 0 && drillingStats(panel).applied === drillingStats(panel).total,
                     }"
                     type="button"
-                    :aria-expanded="!!tree.panelExpanded[panel.id]"
+                    :aria-expanded="tree.panelExpanded[panel.id] === 'drillings'"
                     :title="drillingStats(panel).total
                       ? `Присадка: ${drillingStats(panel).total} (применено ${drillingStats(panel).applied})`
                       : 'Открыть присадку панели'"
-                    @click.stop="tree.togglePanel(panel.id)"
+                    @click.stop="tree.togglePanel(panel.id, 'drillings')"
                   >
-                    <span class="chevron" :class="{ open: !!tree.panelExpanded[panel.id] }" aria-hidden="true">▸</span>
+                    <span class="chevron" :class="{ open: tree.panelExpanded[panel.id] === 'drillings' }" aria-hidden="true">▸</span>
                     <span v-if="drillingStats(panel).total > 0">
                       {{ drillingStats(panel).total }}<template v-if="drillingStats(panel).applied > 0"> ({{ drillingStats(panel).applied }}✓)</template>
+                    </span>
+                    <span v-else>+</span>
+                  </button>
+                </td>
+                <td class="drilling-cell-td">
+                  <button
+                    class="drilling-toggle-btn cutout-toggle-btn"
+                    :class="{
+                      open: tree.panelExpanded[panel.id] === 'cutouts',
+                      'has-cutouts': cutoutStats(panel).total > 0,
+                      'all-applied': cutoutStats(panel).total > 0 && cutoutStats(panel).applied === cutoutStats(panel).total,
+                    }"
+                    type="button"
+                    :aria-expanded="tree.panelExpanded[panel.id] === 'cutouts'"
+                    :title="cutoutStats(panel).total
+                      ? `Вырезы: ${cutoutStats(panel).total} (применено ${cutoutStats(panel).applied})`
+                      : 'Открыть вырезы панели (скругления, пазы)'"
+                    @click.stop="tree.togglePanel(panel.id, 'cutouts')"
+                  >
+                    <span class="chevron" :class="{ open: tree.panelExpanded[panel.id] === 'cutouts' }" aria-hidden="true">▸</span>
+                    <span v-if="cutoutStats(panel).total > 0">
+                      {{ cutoutStats(panel).total }}<template v-if="cutoutStats(panel).applied > 0"> ({{ cutoutStats(panel).applied }}✓)</template>
                     </span>
                     <span v-else>+</span>
                   </button>
@@ -439,8 +514,9 @@ const drillingStats = (panel) => {
                 </td>
               </tr>
               <tr v-if="tree.panelExpanded[panel.id]" class="drilling-subtree-row">
-                <td colspan="6" class="drilling-subtree-td">
-                  <PanelDrillings :panel="panel" />
+                <td colspan="7" class="drilling-subtree-td">
+                  <PanelCutouts v-if="tree.panelExpanded[panel.id] === 'cutouts'" :container="container" :panel="panel" />
+                  <PanelDrillings v-else :container="container" :panel="panel" />
                 </td>
               </tr>
               </template>

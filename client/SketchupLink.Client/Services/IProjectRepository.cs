@@ -70,8 +70,12 @@ public interface IProjectRepository
         string containerId,
         CancellationToken cancellationToken);
 
-    /// <summary>Updates the serialized 6-face array (including edge banding on faces 1..4) of a panel.</summary>
-    Task UpdatePanelFacesAsync(
+    /// <summary>
+    /// Updates the serialized 6-face array (edge banding and base datum faces) of a panel.
+    /// When base faces change, automatically transforms all drilling coordinates of the panel
+    /// in the same transaction so physical 3D holes stay in place. Returns true when drillings were transformed.
+    /// </summary>
+    Task<bool> UpdatePanelFacesAsync(
         string projectId,
         string containerId,
         string panelId,
@@ -106,6 +110,8 @@ public interface IProjectRepository
         string preset,
         DrillingLine line,
         IReadOnlyList<DrillingHole> holes,
+        int? referenceEdge,
+        double? edgeOffsetMm,
         CancellationToken cancellationToken);
 
     /// <summary>Sets the Applied flag on a single Drilling and returns its PanelId.</summary>
@@ -133,7 +139,88 @@ public interface IProjectRepository
         string projectId,
         IReadOnlyDictionary<string, string> panelIdMap,
         CancellationToken cancellationToken);
+
+    /// <summary>Adds a Cutout record for a panel in the project.</summary>
+    Task<CutoutResponse> AddCutoutAsync(
+        string projectId,
+        string panelId,
+        CutoutPatternGenerator.GeneratedCutout item,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Updates an existing Cutout record.</summary>
+    Task<CutoutResponse> UpdateCutoutAsync(
+        string projectId,
+        string cutoutId,
+        string name,
+        int faceNumber,
+        int referenceEdge,
+        string preset,
+        IReadOnlyList<CutoutShape> shapes,
+        CancellationToken cancellationToken);
+
+    /// <summary>Sets the Applied flag on a single Cutout and returns its PanelId.</summary>
+    Task<string> SetCutoutAppliedAsync(
+        string projectId,
+        string cutoutId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Sets the Applied flag on all Cutouts of a panel.</summary>
+    Task SetPanelCutoutsAppliedAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a Cutout and returns the PanelId it referenced.</summary>
+    Task<string> DeleteCutoutAsync(
+        string projectId,
+        string cutoutId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Copies all Cutouts from source panel IDs to newly created copied panel IDs.</summary>
+    Task CopyPanelCutoutsAsync(
+        string projectId,
+        IReadOnlyDictionary<string, string> panelIdMap,
+        CancellationToken cancellationToken);
+
+    /// <summary>Lists saved LayOut drawings (metadata only, without binary content) for a project.</summary>
+    Task<IReadOnlyList<LayoutDrawingSummaryResponse>> GetLayoutDrawingsAsync(
+        string projectId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Stores a generated .layout binary file and its summary metadata in PostgreSQL.</summary>
+    Task<LayoutDrawingSummaryResponse> SaveLayoutDrawingAsync(
+        string projectId,
+        string name,
+        string fileName,
+        string pageFormat,
+        int pageCount,
+        int uniquePanelCount,
+        int totalPanelCount,
+        int totalHoleCount,
+        byte[] content,
+        CancellationToken cancellationToken);
+
+    /// <summary>Loads the raw .layout binary content for download or opening in LayOut.</summary>
+    Task<LayoutDrawingBinary?> GetLayoutDrawingContentAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a saved LayOut drawing from PostgreSQL.</summary>
+    Task<bool> DeleteLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken);
 }
+
+public sealed record LayoutDrawingBinary(
+    string Id,
+    string Name,
+    string FileName,
+    byte[] Content);
 
 /// <param name="Created">True when the PanelContainer was not stored before.</param>
 /// <param name="AffectedProjectIds">The target project and projects objects were moved from.</param>
@@ -162,6 +249,12 @@ public sealed class PanelNotFoundException(string projectId, string containerId,
 
 public sealed class DrillingNotFoundException(string projectId, string drillingId)
     : Exception($"Drilling {drillingId} not found in project {projectId}.");
+
+public sealed class CutoutNotFoundException(string projectId, string cutoutId)
+    : Exception($"Cutout {cutoutId} not found in project {projectId}.");
+
+public sealed class LayoutDrawingNotFoundException(string projectId, string drawingId)
+    : Exception($"LayOut drawing {drawingId} not found in project {projectId}.");
 
 /// <param name="Change">Changed projects and what changed.</param>
 /// <param name="SkippedIds">Objects that could not be stored (their project or container is missing).</param>

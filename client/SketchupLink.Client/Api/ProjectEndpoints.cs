@@ -209,6 +209,75 @@ public static class ProjectEndpoints
         .WithSummary("Delete a Drilling and rebuild the panel in SketchUp")
         .ProducesProblem(StatusCodes.Status404NotFound);
 
+        projects.MapGet("/{id}/cutouts", Ok<IReadOnlyList<CutoutResponse>> (
+            string id,
+            string? panel_id,
+            IProjectService service) =>
+            TypedResults.Ok(service.GetCutouts(id, panel_id)))
+        .WithName("ListCutouts")
+        .WithSummary("List Cutouts of a project (optionally filtered by panel_id)")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/cutouts", async Task<Created<CreateCutoutResult>> (
+            string id,
+            CreateCutoutRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await service.CreateCutoutAsync(id, request, cancellationToken);
+            return TypedResults.Created($"/api/projects/{id}/cutouts", result);
+        })
+        .WithName("CreateCutout")
+        .WithSummary("Create a through-cutout (fillets, edge notches, interior slots/circles) referencing a panel, face 1..6 and base reference face")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPut("/{id}/cutouts/{cutoutId}", async Task<Ok<ProjectResponse>> (
+            string id,
+            string cutoutId,
+            UpdateCutoutRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.UpdateCutoutAsync(id, cutoutId, request, cancellationToken)))
+        .WithName("UpdateCutout")
+        .WithSummary("Update a Cutout's face, base reference face and functional shapes")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/cutouts/{cutoutId}/apply", async Task<Ok<ProjectResponse>> (
+            string id,
+            string cutoutId,
+            ApplyCutoutRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.ApplyCutoutAsync(id, cutoutId, request.Applied, cancellationToken)))
+        .WithName("ApplyCutout")
+        .WithSummary("Apply (cut 3D through-cutouts in SketchUp) or unapply (revert to markup) a Cutout")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/panels/{panelId}/cutouts/apply", async Task<Ok<ProjectResponse>> (
+            string id,
+            string panelId,
+            ApplyCutoutRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.ApplyPanelCutoutsAsync(id, panelId, request.Applied, cancellationToken)))
+        .WithName("ApplyPanelCutouts")
+        .WithSummary("Apply or unapply all Cutouts belonging to a panel")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapDelete("/{id}/cutouts/{cutoutId}", async Task<Ok<ProjectResponse>> (
+            string id,
+            string cutoutId,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.DeleteCutoutAsync(id, cutoutId, cancellationToken)))
+        .WithName("DeleteCutout")
+        .WithSummary("Delete a Cutout and rebuild the panel in SketchUp")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
         projects.MapPost("/{id}/panel-containers/{containerId}/copy", async Task<Created<SavePanelContainerResult>> (
             string id,
             string containerId,
@@ -299,6 +368,65 @@ public static class ProjectEndpoints
         .ProducesProblem(StatusCodes.Status400BadRequest)
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        projects.MapGet("/{id}/layout-drawings", async Task<Ok<LayoutDrawingListResponse>> (
+            string id,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.GetLayoutDrawingsAsync(id, cancellationToken)))
+        .WithName("ListLayoutDrawings")
+        .WithSummary("List saved LayOut (.layout) drawings of a project stored in PostgreSQL")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/layout-drawings", async Task<Created<GenerateLayoutDrawingResult>> (
+            string id,
+            GenerateLayoutDrawingRequest? request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await service.GenerateLayoutDrawingAsync(id, request, cancellationToken);
+            return TypedResults.Created($"/api/projects/{id}/layout-drawings/{result.Drawing.Id}", result);
+        })
+        .WithName("GenerateLayoutDrawing")
+        .WithSummary("Generate a LayOut (.layout) technical drawing (summary + deduplicated panels + drilling maps), save in PostgreSQL, and optionally open in LayOut")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound)
+        .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
+
+        projects.MapGet("/{id}/layout-drawings/{drawingId}/download", async Task<FileContentHttpResult> (
+            string id,
+            string drawingId,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+        {
+            var binary = await service.GetLayoutDrawingBinaryAsync(id, drawingId, cancellationToken);
+            return TypedResults.File(binary.Content, "application/octet-stream", binary.FileName);
+        })
+        .WithName("DownloadLayoutDrawing")
+        .WithSummary("Download a saved LayOut (.layout) file from PostgreSQL")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapPost("/{id}/layout-drawings/{drawingId}/open", async Task<Ok<OpenLayoutDrawingResult>> (
+            string id,
+            string drawingId,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.OpenLayoutDrawingAsync(id, drawingId, cancellationToken)))
+        .WithName("OpenLayoutDrawing")
+        .WithSummary("Extract a saved LayOut (.layout) drawing from PostgreSQL and open it in SketchUp LayOut")
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
+        projects.MapDelete("/{id}/layout-drawings/{drawingId}", async Task<Results<NoContent, NotFound>> (
+            string id,
+            string drawingId,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            await service.DeleteLayoutDrawingAsync(id, drawingId, cancellationToken)
+                ? TypedResults.NoContent()
+                : TypedResults.NotFound())
+        .WithName("DeleteLayoutDrawing")
+        .WithSummary("Delete a saved LayOut (.layout) drawing from PostgreSQL")
+        .ProducesProblem(StatusCodes.Status404NotFound);
 
         return app;
     }

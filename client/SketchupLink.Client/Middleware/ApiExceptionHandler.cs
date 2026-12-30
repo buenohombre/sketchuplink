@@ -34,6 +34,14 @@ public sealed class ApiExceptionHandler(
                 (StatusCodes.Status404NotFound,
                     "Drilling not found",
                     drillingNotFound.Message),
+            CutoutNotFoundException cutoutNotFound =>
+                (StatusCodes.Status404NotFound,
+                    "Cutout not found",
+                    cutoutNotFound.Message),
+            LayoutDrawingNotFoundException drawingNotFound =>
+                (StatusCodes.Status404NotFound,
+                    "LayOut drawing not found",
+                    drawingNotFound.Message),
             // Errors returned by the Ruby bridge, e.g. "Select a PanelContainer or an object inside one."
             InvalidOperationException or InvalidDataException =>
                 (StatusCodes.Status400BadRequest,

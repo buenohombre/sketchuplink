@@ -131,14 +131,23 @@ async function refreshSilently() {
 }
 
 async function loadSelectedProject() {
-  selectedProject.value = selectedId.value
-    ? await request(`/api/projects/${encodeURIComponent(selectedId.value)}`)
-    : null
+  if (!selectedId.value) {
+    selectedProject.value = null
+    layoutDrawings.value = []
+    return
+  }
+  const [project, drawings] = await Promise.all([
+    request(`/api/projects/${encodeURIComponent(selectedId.value)}`),
+    request(`/api/projects/${encodeURIComponent(selectedId.value)}/layout-drawings`).catch(() => ({ items: [] })),
+  ])
+  selectedProject.value = project
+  layoutDrawings.value = drawings?.items ?? []
 }
 
 async function selectProject(id) {
   selectedId.value = id
   selectedProject.value = null
+  layoutDrawings.value = []
   selectedObjectId.value = ''
   clearHiddenObjects()
   cancelRenameProject()
@@ -183,9 +192,16 @@ function unloadFromSketchup(project) {
     const result = await request(`/api/projects/${encodeURIComponent(project.id)}/unload`, {
       method: 'POST',
     })
+    if (latestSketchupSelection?.project_id === project.id) {
+      latestSketchupSelection = null
+    }
     if (project.id === selectedId.value) {
-      selectedObjectId.value = ''
-      clearHiddenObjects()
+      await selectProject('')
+      const url = new URL(window.location.href)
+      if (url.searchParams.get('project') === project.id) {
+        url.searchParams.delete('project')
+        window.history.replaceState({}, '', url)
+      }
     }
     notice.value = result.container_count === 0
       ? `Проекта «${project.name}» нет в активной модели SketchUp.`
@@ -299,9 +315,12 @@ function renameProject() {
 
 const CONTAINERS_COLLAPSED_KEY = 'sketchupLink.containersCollapsed'
 const containersCollapsed = ref(localStorage.getItem(CONTAINERS_COLLAPSED_KEY) === '1')
+const layoutDrawings = ref([])
+const drawingsCollapsed = ref(false)
 const expanded = reactive({})
 const panelExpanded = reactive({})
 const openDrillingHoles = reactive({})
+const openCutoutShapes = reactive({})
 const hiddenObjects = reactive({})
 const selectedObjectId = ref('')
 const selecting = ref('')
@@ -333,9 +352,13 @@ function closeAddContainerForm() {
 }
 
 const toggle = (id) => { expanded[id] = !expanded[id] }
-const togglePanel = (id) => { panelExpanded[id] = !panelExpanded[id] }
+const togglePanel = (id, tab = 'drillings') => {
+  panelExpanded[id] = panelExpanded[id] === tab ? '' : tab
+}
 const drillingsForPanel = (panelId) =>
   (selectedProject.value?.drillings ?? []).filter((item) => item.panel_id === panelId)
+const cutoutsForPanel = (panelId) =>
+  (selectedProject.value?.cutouts ?? []).filter((item) => item.panel_id === panelId)
 function openChildForm(id) {
   closeAddContainerForm()
   closeRenameForm()
@@ -379,18 +402,27 @@ function renameContainer(container) {
 }
 
 const DEFAULT_PANEL_FACES = [
-  { number: 1, code: 'Ш1', label: 'Торец Ш1 (-Y)', kind: 'edge', edge_mm: null },
-  { number: 2, code: 'Ш2', label: 'Торец Ш2 (+Y)', kind: 'edge', edge_mm: null },
-  { number: 3, code: 'В1', label: 'Торец В1 (-X)', kind: 'edge', edge_mm: null },
-  { number: 4, code: 'В2', label: 'Торец В2 (+X)', kind: 'edge', edge_mm: null },
-  { number: 5, code: 'Верх', label: 'Верхняя пласть (+Z)', kind: 'face', edge_mm: null },
-  { number: 6, code: 'Низ', label: 'Нижняя пласть (-Z)', kind: 'face', edge_mm: null },
+  { number: 1, code: 'Ш1', label: 'Торец Ш1 (-Y)', kind: 'edge', edge_mm: null, is_base: true },
+  { number: 2, code: 'Ш2', label: 'Торец Ш2 (+Y)', kind: 'edge', edge_mm: null, is_base: false },
+  { number: 3, code: 'В1', label: 'Торец В1 (-X)', kind: 'edge', edge_mm: null, is_base: true },
+  { number: 4, code: 'В2', label: 'Торец В2 (+X)', kind: 'edge', edge_mm: null, is_base: false },
+  { number: 5, code: 'Верх', label: 'Верхняя пласть (+Z)', kind: 'face', edge_mm: null, is_base: false },
+  { number: 6, code: 'Низ', label: 'Нижняя пласть (-Z)', kind: 'face', edge_mm: null, is_base: true },
 ]
 
 const panelFaces = (panel) => (panel?.faces?.length === 6 ? panel.faces : DEFAULT_PANEL_FACES)
 const panelEdgeFaces = (panel) => panelFaces(panel).filter((face) => face.kind === 'edge')
 const panelFaceEdge = (panel, faceNumber) =>
   panelFaces(panel).find((face) => face.number === faceNumber)?.edge_mm ?? null
+const panelBaseFaces = (panel) => {
+  const list = panelFaces(panel)
+  const byNum = (n) => !!list.find((f) => f.number === n)?.is_base
+  return {
+    w: byNum(4) && !byNum(3) ? 4 : 3,
+    h: byNum(2) && !byNum(1) ? 2 : 1,
+    t: byNum(5) && !byNum(6) ? 5 : 6,
+  }
+}
 
 const formatNumber = (value) => Number(value.toFixed(1)).toLocaleString('ru-RU')
 const formatEdge = (value) => Number(Number(value).toFixed(2)).toLocaleString('ru-RU')
@@ -429,13 +461,25 @@ async function runPanelAction(panelId, task) {
 function isSelectionWithinPanel(project, objectId, panelId) {
   if (!objectId || !panelId) return false
   if (objectId === panelId) return true
+  const faceMatch = /^(.+):face:([1-6])$/.exec(objectId)
+  if (faceMatch) return faceMatch[1] === panelId
   const holeMatch = /^(.+):hole:(\d+)$/.exec(objectId)
   const drillingId = holeMatch ? holeMatch[1] : objectId
   const drilling = project?.drillings?.find((item) => item.id === drillingId)
-  if (!drilling || drilling.panel_id !== panelId) return false
-  if (holeMatch) {
-    const holeIndex = Number(holeMatch[2])
-    return holeIndex >= 0 && holeIndex < (drilling.holes?.length ?? 0)
+  if (drilling && drilling.panel_id === panelId) {
+    if (holeMatch) {
+      const holeIndex = Number(holeMatch[2])
+      return holeIndex >= 0 && holeIndex < (drilling.holes?.length ?? 0)
+    }
+    return true
+  }
+  const shapeMatch = /^(.+):shape:(\d+)$/.exec(objectId)
+  const cutoutId = shapeMatch ? shapeMatch[1] : objectId
+  const cutout = project?.cutouts?.find((item) => item.id === cutoutId)
+  if (!cutout || cutout.panel_id !== panelId) return false
+  if (shapeMatch) {
+    const shapeIndex = Number(shapeMatch[2])
+    return shapeIndex >= 0 && shapeIndex < (cutout.shapes?.length ?? 0)
   }
   return true
 }
@@ -454,6 +498,16 @@ function updatePanelFaces(container, panel, faceUpdates) {
     const project = await postJson(
       `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/faces`,
       { faces: faceUpdates },
+    )
+    applyProjectUpdate(project, panel.id, panel.id)
+  })
+}
+
+function setPanelBaseFace(container, panel, faceNumber) {
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/faces`,
+      { base_faces: [faceNumber] },
     )
     applyProjectUpdate(project, panel.id, panel.id)
   })
@@ -506,7 +560,7 @@ async function createDrilling(panel, payload) {
   await runPanelAction(panel.id, async () => {
     const result = await postJson(`${projectUrl()}/drillings`, payload)
     applyProjectUpdate(result.project, panel.id, panel.id)
-    panelExpanded[panel.id] = true
+    panelExpanded[panel.id] = 'drillings'
     succeeded = true
   })
   return succeeded
@@ -556,6 +610,64 @@ function deleteDrilling(drilling) {
       { method: 'DELETE' },
     )
     applyProjectUpdate(project, drilling.panel_id, drilling.panel_id)
+  })
+}
+
+async function createCutout(panel, payload) {
+  let succeeded = false
+  await runPanelAction(panel.id, async () => {
+    const result = await postJson(`${projectUrl()}/cutouts`, payload)
+    applyProjectUpdate(result.project, panel.id, panel.id)
+    panelExpanded[panel.id] = 'cutouts'
+    succeeded = true
+  })
+  return succeeded
+}
+
+async function updateCutout(cutout, payload) {
+  let succeeded = false
+  await runPanelAction(cutout.panel_id, async () => {
+    const project = await request(
+      `${projectUrl()}/cutouts/${encodeURIComponent(cutout.id)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+    )
+    applyProjectUpdate(project, cutout.id, cutout.panel_id)
+    succeeded = true
+  })
+  return succeeded
+}
+
+function applyCutout(cutout, applied) {
+  return runPanelAction(cutout.panel_id, async () => {
+    const project = await postJson(
+      `${projectUrl()}/cutouts/${encodeURIComponent(cutout.id)}/apply`,
+      { applied },
+    )
+    applyProjectUpdate(project, cutout.id, cutout.panel_id)
+  })
+}
+
+function applyPanelCutouts(panel, applied) {
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${projectUrl()}/panels/${encodeURIComponent(panel.id)}/cutouts/apply`,
+      { applied },
+    )
+    applyProjectUpdate(project, panel.id, panel.id)
+  })
+}
+
+function deleteCutout(cutout) {
+  return runPanelAction(cutout.panel_id, async () => {
+    const project = await request(
+      `${projectUrl()}/cutouts/${encodeURIComponent(cutout.id)}`,
+      { method: 'DELETE' },
+    )
+    applyProjectUpdate(project, cutout.panel_id, cutout.panel_id)
   })
 }
 
@@ -658,6 +770,69 @@ function saveSelectedContainer() {
   })
 }
 
+const formatBytes = (bytes) => {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${bytes ?? 0} Б`
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} КБ`
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} МБ`
+}
+
+const formatPages = (count) => plural(count, 'лист', 'листа', 'листов')
+
+const downloadLayoutDrawingUrl = (drawing) =>
+  `${projectUrl()}/layout-drawings/${encodeURIComponent(drawing.id)}/download`
+
+async function refreshLayoutDrawings() {
+  if (!selectedId.value) {
+    layoutDrawings.value = []
+    return
+  }
+  const result = await request(`${projectUrl()}/layout-drawings`)
+  layoutDrawings.value = result.items ?? []
+}
+
+function generateLayoutDrawing(container = null) {
+  const actionKey = container ? `layout:${container.id}` : 'layout'
+  return run(actionKey, async () => {
+    const result = await postJson(`${projectUrl()}/layout-drawings`, {
+      container_id: container?.id ?? null,
+      open_in_layout: true,
+    })
+    await refreshLayoutDrawings()
+    drawingsCollapsed.value = false
+    const d = result.drawing
+    const viewNote = result.has_3d_view ? 'с 3D-видом' : 'без 3D-вида (проект не загружен в SU)'
+    const openNote = result.opened_in_layout ? ' и открыт в LayOut.' : '.'
+    notice.value =
+      `Чертёж «${d.name}» сохранён в PostgreSQL (${formatPages(d.page_count)}, ` +
+      `${d.unique_panel_count} уник. из ${formatPanels(d.total_panel_count)}, ${viewNote})${openNote}`
+  })
+}
+
+function openLayoutDrawing(drawing) {
+  return run(`open-layout:${drawing.id}`, async () => {
+    const result = await postJson(
+      `${projectUrl()}/layout-drawings/${encodeURIComponent(drawing.id)}/open`,
+      {},
+    )
+    notice.value = result.launched
+      ? `Чертёж «${drawing.name}» открыт в LayOut (${result.file_path}).`
+      : `Файл чертежа выгружен в ${result.file_path}, но LayOut не удалось запустить автоматически.`
+  })
+}
+
+function deleteLayoutDrawing(drawing) {
+  if (!window.confirm(`Удалить чертёж «${drawing.name}» из PostgreSQL?`)) {
+    return
+  }
+  return run(`delete-layout:${drawing.id}`, async () => {
+    await request(`${projectUrl()}/layout-drawings/${encodeURIComponent(drawing.id)}`, {
+      method: 'DELETE',
+    })
+    await refreshLayoutDrawings()
+    notice.value = `Чертёж «${drawing.name}» удалён из PostgreSQL`
+  })
+}
+
 provide('containerTree', reactive({
   busy,
   panelBusy,
@@ -666,6 +841,7 @@ provide('containerTree', reactive({
   expanded,
   panelExpanded,
   openDrillingHoles,
+  openCutoutShapes,
   hiddenObjects,
   togglingVisibility,
   childFormFor,
@@ -679,6 +855,7 @@ provide('containerTree', reactive({
   toggle,
   togglePanel,
   drillingsForPanel,
+  cutoutsForPanel,
   openChildForm,
   closeChildForm,
   openRenameForm,
@@ -690,9 +867,12 @@ provide('containerTree', reactive({
   renameContainer,
   deleteContainer,
   copy: copyContainer,
+  generateLayoutDrawing,
   panelFaces,
   panelEdgeFaces,
   panelFaceEdge,
+  panelBaseFaces,
+  setPanelBaseFace,
   togglePanelFaceEdge,
   addAllPanelEdges,
   clearPanelEdges,
@@ -702,6 +882,11 @@ provide('containerTree', reactive({
   applyDrilling,
   applyPanelDrillings,
   deleteDrilling,
+  createCutout,
+  updateCutout,
+  applyCutout,
+  applyPanelCutouts,
+  deleteCutout,
   colorOf,
   formatPanels,
   formatContainers,
@@ -771,24 +956,55 @@ async function applySketchupSelection(selection) {
     await loadSelectedProject().catch(() => null)
   }
 
+  const faceMatch = /^(.+):face:([1-6])$/.exec(objectId)
   const holeMatch = /^(.+):hole:(\d+)$/.exec(objectId)
+  const shapeMatch = /^(.+):shape:(\d+)$/.exec(objectId)
   const targetDrillingId = holeMatch ? holeMatch[1] : objectId
-  const drillingMatch = selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
-  const lookupId = drillingMatch ? drillingMatch.panel_id : objectId
+  const targetCutoutId = shapeMatch ? shapeMatch[1] : objectId
+  const drillingMatch = faceMatch || shapeMatch
+    ? null
+    : selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
+  const cutoutMatch = faceMatch || holeMatch || drillingMatch
+    ? null
+    : selectedProject.value?.cutouts?.find((item) => item.id === targetCutoutId)
+  const lookupId = faceMatch
+    ? faceMatch[1]
+    : drillingMatch
+      ? drillingMatch.panel_id
+      : cutoutMatch
+        ? cutoutMatch.panel_id
+        : objectId
 
   let ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, lookupId)
   if (!ancestors && selectedId.value) {
     await loadSelectedProject().catch(() => null)
-    const reloadedDrilling = selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
-    const targetPanelId = reloadedDrilling ? reloadedDrilling.panel_id : objectId
+    const reloadedDrilling = faceMatch || shapeMatch
+      ? null
+      : selectedProject.value?.drillings?.find((item) => item.id === targetDrillingId)
+    const reloadedCutout = faceMatch || holeMatch || reloadedDrilling
+      ? null
+      : selectedProject.value?.cutouts?.find((item) => item.id === targetCutoutId)
+    const targetPanelId = faceMatch
+      ? faceMatch[1]
+      : reloadedDrilling
+        ? reloadedDrilling.panel_id
+        : reloadedCutout
+          ? reloadedCutout.panel_id
+          : objectId
     ancestors = findAncestorContainerIds(selectedProject.value?.panel_containers, targetPanelId)
     if (reloadedDrilling) {
-      panelExpanded[reloadedDrilling.panel_id] = true
+      panelExpanded[reloadedDrilling.panel_id] = 'drillings'
       if (holeMatch) openDrillingHoles[reloadedDrilling.id] = true
+    } else if (reloadedCutout) {
+      panelExpanded[reloadedCutout.panel_id] = 'cutouts'
+      if (shapeMatch) openCutoutShapes[reloadedCutout.id] = true
     }
   } else if (drillingMatch) {
-    panelExpanded[drillingMatch.panel_id] = true
+    panelExpanded[drillingMatch.panel_id] = 'drillings'
     if (holeMatch) openDrillingHoles[drillingMatch.id] = true
+  } else if (cutoutMatch) {
+    panelExpanded[cutoutMatch.panel_id] = 'cutouts'
+    if (shapeMatch) openCutoutShapes[cutoutMatch.id] = true
   }
 
   if (ancestors) {
@@ -803,7 +1019,8 @@ async function applySketchupSelection(selection) {
 
   selectedObjectId.value = objectId
   await nextTick()
-  const element = document.querySelector(`[data-object-id="${CSS.escape(objectId)}"]`)
+  const domId = faceMatch ? faceMatch[1] : objectId
+  const element = document.querySelector(`[data-object-id="${CSS.escape(domId)}"]`)
   element?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
 }
 
@@ -906,9 +1123,6 @@ onUnmounted(() => {
         </button>
       </div>
     </header>
-
-    <p v-if="notice" class="message message-success" role="status">{{ notice }}</p>
-    <p v-if="error" class="message message-error" role="alert">{{ error }}</p>
 
     <section class="panel panel-projects" aria-labelledby="projects-title">
       <form class="panel-header create-form" @submit.prevent="createProject">
@@ -1058,14 +1272,30 @@ onUnmounted(() => {
             изменён {{ formatDate(selectedSummary.updated_at) }}
           </p>
         </div>
-        <button
-          class="button button-secondary"
-          :disabled="!!busy"
-          title="Выберите в SketchUp контейнер или объект внутри него; сохраняется внешний контейнер со всем содержимым"
-          @click="saveSelectedContainer"
-        >
-          {{ busy === 'save' ? 'Сохранение…' : 'Сохранить выбранный в SU контейнер' }}
-        </button>
+        <div class="current-header-actions">
+          <button
+            class="button button-primary button-with-icon"
+            type="button"
+            :disabled="!!busy || selectedSummary.panel_count === 0"
+            title="Сгенерировать чертёж мебели в LayOut (спецификация + 3D-вид + карты присадки), сохранить в PostgreSQL и открыть"
+            @click="generateLayoutDrawing()"
+          >
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+              <path d="M2 6h12" />
+              <path d="M6.5 6v7.5" />
+            </svg>
+            <span>{{ busy === 'layout' ? 'Генерация LayOut…' : 'Чертёж в LayOut' }}</span>
+          </button>
+          <button
+            class="button button-secondary"
+            :disabled="!!busy"
+            title="Выберите в SketchUp контейнер или объект внутри него; сохраняется внешний контейнер со всем содержимым"
+            @click="saveSelectedContainer"
+          >
+            {{ busy === 'save' ? 'Сохранение…' : 'Сохранить выбранный в SU контейнер' }}
+          </button>
+        </div>
       </div>
 
       <div class="containers-section">
@@ -1132,8 +1362,98 @@ onUnmounted(() => {
           </ul>
         </div>
       </div>
+
+      <div class="drawings-section">
+        <div class="section-bar">
+          <button
+            class="collapse-toggle"
+            type="button"
+            :aria-expanded="!drawingsCollapsed"
+            aria-controls="layout-drawings-list"
+            @click="drawingsCollapsed = !drawingsCollapsed"
+          >
+            <span class="chevron" :class="{ open: !drawingsCollapsed }" aria-hidden="true">▸</span>
+            Чертежи LayOut (PostgreSQL)
+            <span class="count-badge">{{ layoutDrawings.length }}</span>
+          </button>
+          <button
+            class="button button-secondary button-small"
+            type="button"
+            :disabled="!!busy || selectedSummary.panel_count === 0"
+            title="Создать новый чертёж LayOut (A4, спецификация + карты присадки с группировкой одинаковых панелей) и сохранить в PostgreSQL"
+            @click="generateLayoutDrawing()"
+          >
+            {{ busy === 'layout' ? 'Генерация…' : '+ Новый чертёж' }}
+          </button>
+        </div>
+
+        <div v-show="!drawingsCollapsed" id="layout-drawings-list" class="repository">
+          <p v-if="layoutDrawings.length === 0" class="empty-state">
+            Чертежей LayOut пока нет. Нажмите «Чертёж в LayOut», чтобы сгенерировать спецификацию и карты присадки и сохранить файл в PostgreSQL.
+          </p>
+          <ul v-else class="group-list">
+            <li v-for="drawing in layoutDrawings" :key="drawing.id" class="group-card drawing-card">
+              <div class="group-info">
+                <div class="drawing-title-row">
+                  <span class="drawing-title">{{ drawing.name }}</span>
+                  <span class="drawing-format-badge">A4</span>
+                </div>
+                <span class="drawing-meta">
+                  {{ formatPages(drawing.page_count) }} ·
+                  {{ drawing.unique_panel_count }} уник. / {{ formatPanels(drawing.total_panel_count) }} ·
+                  {{ drawing.total_hole_count }} отв. ·
+                  {{ formatBytes(drawing.size_bytes) }} ·
+                  {{ formatDate(drawing.created_at) }}
+                </span>
+              </div>
+              <div class="drawing-actions">
+                <button
+                  class="button button-primary button-small"
+                  type="button"
+                  :disabled="!!busy"
+                  title="Извлечь чертёж из PostgreSQL и открыть в SketchUp LayOut"
+                  @click="openLayoutDrawing(drawing)"
+                >
+                  {{ busy === `open-layout:${drawing.id}` ? 'Открытие…' : 'Открыть в LayOut' }}
+                </button>
+                <a
+                  class="button button-secondary button-small drawing-download-link"
+                  :href="downloadLayoutDrawingUrl(drawing)"
+                  :download="drawing.file_name"
+                  title="Скачать .layout файл из PostgreSQL"
+                >
+                  Скачать
+                </a>
+                <button
+                  class="icon-button delete-button"
+                  type="button"
+                  :disabled="!!busy"
+                  title="Удалить чертёж из PostgreSQL"
+                  :aria-label="`Удалить чертёж ${drawing.name}`"
+                  @click="deleteLayoutDrawing(drawing)"
+                >
+                  <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <path d="M3 8h10" />
+                  </svg>
+                </button>
+              </div>
+            </li>
+          </ul>
+        </div>
+      </div>
     </section>
   </main>
+
+  <div v-if="notice || error" class="message-dock">
+    <div v-if="notice" class="message message-success" role="status">
+      <span class="message-text">{{ notice }}</span>
+      <button class="message-close" type="button" aria-label="Скрыть уведомление" @click="notice = ''">×</button>
+    </div>
+    <div v-if="error" class="message message-error" role="alert">
+      <span class="message-text">{{ error }}</span>
+      <button class="message-close" type="button" aria-label="Скрыть ошибку" @click="error = ''">×</button>
+    </div>
+  </div>
 
   <footer class="status-bar" :class="`sync-${syncState}`" aria-live="polite">
     <span class="sync-dot" aria-hidden="true"></span>

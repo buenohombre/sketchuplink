@@ -7,7 +7,8 @@ public sealed class ProjectService(
     IProjectRepository repository,
     ProjectStore store,
     ISketchupBridgeClient sketchupBridgeClient,
-    SyncStatusService syncStatus) : IProjectService
+    SyncStatusService syncStatus,
+    SketchupSelectionService selectionService) : IProjectService
 {
     public const int MaxPanels = 10_000;
     public const double MaxPanelSizeMm = 100_000;
@@ -135,8 +136,13 @@ public sealed class ProjectService(
             var panel = container.Panels.FirstOrDefault(item => item.Id == panelId)
                 ?? throw new PanelNotFoundException(projectId, containerId, panelId);
 
-            var updatedFaces = PanelFaces.ApplyEdgeUpdates(panel.Faces, request.Faces);
+            var updatedFaces = PanelFaces.ApplyUpdates(panel.Faces, request.Faces, request.BaseFaces);
             PanelFaces.ValidateEdges(panel.Id, panel.WidthMm, panel.HeightMm, updatedFaces);
+
+            var featuresTransformed = await repository.UpdatePanelFacesAsync(
+                projectId, containerId, panelId, updatedFaces, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
 
             try
             {
@@ -144,16 +150,20 @@ public sealed class ProjectService(
             }
             catch (SketchupBridgeUnavailableException)
             {
-                // SketchUp is not connected; the edge banding will be applied when the project is loaded.
+                // SketchUp is not connected; the face changes will be applied when the project is loaded.
             }
             catch (InvalidOperationException)
             {
                 // The panel is not currently loaded in the active SketchUp model.
             }
 
-            await repository.UpdatePanelFacesAsync(projectId, containerId, panelId, updatedFaces, cancellationToken);
-            await RefreshAsync([projectId], cancellationToken);
-            return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (featuresTransformed)
+            {
+                await TrySyncPanelDrillingsToSketchupAsync(updatedProject, panelId, cancellationToken);
+                await TrySyncPanelCutoutsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            }
+
+            return updatedProject;
         }, cancellationToken);
 
     public Task<ProjectResponse> RotatePanelAsync(
@@ -299,8 +309,20 @@ public sealed class ProjectService(
                 request.Line,
                 request.Holes);
 
+            var (referenceEdge, edgeOffsetMm) = PanelFaces.NormalizeFlatDrillingBaseReference(
+                found.Panel.Faces, request.FaceNumber, request.Line);
+
             await repository.UpdateDrillingAsync(
-                projectId, drillingId, name, request.FaceNumber, preset, request.Line, request.Holes, cancellationToken);
+                projectId,
+                drillingId,
+                name,
+                request.FaceNumber,
+                preset,
+                request.Line,
+                request.Holes,
+                referenceEdge,
+                edgeOffsetMm,
+                cancellationToken);
 
             await RefreshAsync([projectId], cancellationToken);
             var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
@@ -377,7 +399,17 @@ public sealed class ProjectService(
             .OrderBy(d => d.Position)
             .ThenBy(d => d.Id, StringComparer.Ordinal)
             .Select(d => new Drilling(
-                d.Id, d.PanelId, d.Name, d.FaceNumber, d.Preset, d.Applied, d.Position, d.Line, d.Holes))
+                d.Id,
+                d.PanelId,
+                d.Name,
+                d.FaceNumber,
+                d.Preset,
+                d.Applied,
+                d.Position,
+                d.Line,
+                d.Holes,
+                d.ReferenceEdge,
+                d.EdgeOffsetMm))
             .ToArray();
 
         try
@@ -387,6 +419,180 @@ public sealed class ProjectService(
         catch (SketchupBridgeUnavailableException)
         {
             // SketchUp is not connected; drillings will be rendered when the project is loaded.
+        }
+        catch (InvalidOperationException error)
+            when (error.Message.Contains("is not in the SketchUp model", StringComparison.OrdinalIgnoreCase))
+        {
+            // Panel is not currently loaded in the active SketchUp model.
+        }
+    }
+
+    public IReadOnlyList<CutoutResponse> GetCutouts(string projectId, string? panelId = null)
+    {
+        var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        if (string.IsNullOrWhiteSpace(panelId))
+        {
+            return project.Cutouts;
+        }
+        return project.Cutouts
+            .Where(c => string.Equals(c.PanelId, panelId, StringComparison.Ordinal))
+            .ToArray();
+    }
+
+    public Task<CreateCutoutResult> CreateCutoutAsync(
+        string projectId,
+        CreateCutoutRequest request,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var found = project.FindPanel(request.PanelId)
+                ?? throw new PanelNotFoundException(projectId, "", request.PanelId);
+
+            var generated = CutoutPatternGenerator.Generate(found.Panel, request);
+            var created = await repository.AddCutoutAsync(
+                projectId,
+                found.Panel.Id,
+                generated,
+                request.ApplyImmediately == true,
+                cancellationToken);
+
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (request.SyncSketchup != false)
+            {
+                await TrySyncPanelCutoutsToSketchupAsync(updatedProject, found.Panel.Id, cancellationToken);
+            }
+            return new CreateCutoutResult(updatedProject, created);
+        }, cancellationToken);
+
+    public Task<ProjectResponse> UpdateCutoutAsync(
+        string projectId,
+        string cutoutId,
+        UpdateCutoutRequest request,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var existing = project.Cutouts.FirstOrDefault(c => c.Id == cutoutId)
+                ?? throw new CutoutNotFoundException(projectId, cutoutId);
+            var found = project.FindPanel(existing.PanelId)
+                ?? throw new PanelNotFoundException(projectId, "", existing.PanelId);
+
+            var name = string.IsNullOrWhiteSpace(request.Name) ? existing.Name : request.Name.Trim();
+            var preset = string.IsNullOrWhiteSpace(request.Preset) ? existing.Preset : request.Preset.Trim().ToLowerInvariant();
+            var normalizedShapes = CutoutPatternGenerator.NormalizeShapes(request.Shapes);
+            CutoutPatternGenerator.Validate(
+                found.Panel.WidthMm,
+                found.Panel.HeightMm,
+                found.Panel.ThicknessMm,
+                request.FaceNumber,
+                request.ReferenceEdge,
+                normalizedShapes);
+
+            await repository.UpdateCutoutAsync(
+                projectId,
+                cutoutId,
+                name,
+                request.FaceNumber,
+                request.ReferenceEdge,
+                preset,
+                normalizedShapes,
+                cancellationToken);
+
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelCutoutsToSketchupAsync(updatedProject, existing.PanelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> ApplyCutoutAsync(
+        string projectId,
+        string cutoutId,
+        bool applied,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (!project.Cutouts.Any(c => c.Id == cutoutId))
+            {
+                throw new CutoutNotFoundException(projectId, cutoutId);
+            }
+
+            var panelId = await repository.SetCutoutAppliedAsync(projectId, cutoutId, applied, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelCutoutsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> ApplyPanelCutoutsAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (project.FindPanel(panelId) is null)
+            {
+                throw new PanelNotFoundException(projectId, "", panelId);
+            }
+
+            await repository.SetPanelCutoutsAppliedAsync(projectId, panelId, applied, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelCutoutsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    public Task<ProjectResponse> DeleteCutoutAsync(
+        string projectId,
+        string cutoutId,
+        CancellationToken cancellationToken) =>
+        WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            if (!project.Cutouts.Any(c => c.Id == cutoutId))
+            {
+                throw new CutoutNotFoundException(projectId, cutoutId);
+            }
+
+            var panelId = await repository.DeleteCutoutAsync(projectId, cutoutId, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            var updatedProject = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            await TrySyncPanelCutoutsToSketchupAsync(updatedProject, panelId, cancellationToken);
+            return updatedProject;
+        }, cancellationToken);
+
+    private async Task TrySyncPanelCutoutsToSketchupAsync(
+        ProjectResponse project,
+        string panelId,
+        CancellationToken cancellationToken)
+    {
+        var cutouts = project.Cutouts
+            .Where(c => string.Equals(c.PanelId, panelId, StringComparison.Ordinal))
+            .OrderBy(c => c.Position)
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Select(c => new Cutout(
+                c.Id,
+                c.PanelId,
+                c.Name,
+                c.FaceNumber,
+                c.ReferenceEdge,
+                c.Preset,
+                c.Applied,
+                c.Position,
+                c.Shapes))
+            .ToArray();
+
+        try
+        {
+            await sketchupBridgeClient.SyncPanelCutoutsAsync(panelId, cutouts, cancellationToken);
+        }
+        catch (SketchupBridgeUnavailableException)
+        {
+            // SketchUp is not connected; cutouts will be rendered when the project is loaded.
         }
         catch (InvalidOperationException error)
             when (error.Message.Contains("is not in the SketchUp model", StringComparison.OrdinalIgnoreCase))
@@ -424,6 +630,7 @@ public sealed class ProjectService(
                 await WithWriteLockAsync(async () =>
                 {
                     await repository.CopyPanelDrillingsAsync(projectId, panelIdMap, cancellationToken);
+                    await repository.CopyPanelCutoutsAsync(projectId, panelIdMap, cancellationToken);
                     await RefreshAsync([projectId], cancellationToken);
                     return true;
                 }, cancellationToken);
@@ -478,6 +685,124 @@ public sealed class ProjectService(
         }
         var isVisible = await sketchupBridgeClient.SetObjectVisibilityAsync(id, visible, cancellationToken);
         return new SetObjectVisibilityResult(id, isVisible);
+    }
+
+    public async Task<LayoutDrawingListResponse> GetLayoutDrawingsAsync(
+        string projectId,
+        CancellationToken cancellationToken)
+    {
+        if (store.Find(projectId) is null)
+        {
+            throw new ProjectNotFoundException(projectId);
+        }
+        var items = await repository.GetLayoutDrawingsAsync(projectId, cancellationToken);
+        return new LayoutDrawingListResponse(items);
+    }
+
+    public async Task<GenerateLayoutDrawingResult> GenerateLayoutDrawingAsync(
+        string projectId,
+        GenerateLayoutDrawingRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        var spec = LayoutDrawingSpecBuilder.Build(project, request?.ContainerId, request?.Name);
+
+        var tempDir = Path.Combine(Path.GetTempPath(), "SketchupLink");
+        Directory.CreateDirectory(tempDir);
+        var tempPath = Path.Combine(tempDir, $"export_{Guid.NewGuid():N}.layout");
+
+        byte[] content;
+        int pageCount;
+        bool has3dView;
+        try
+        {
+            var bridgeResult = await sketchupBridgeClient.ExportLayoutDrawingAsync(
+                spec,
+                tempPath,
+                cancellationToken);
+            pageCount = bridgeResult.PageCount;
+            has3dView = bridgeResult.Has3dView;
+            content = await File.ReadAllBytesAsync(bridgeResult.FilePath, cancellationToken);
+        }
+        finally
+        {
+            try
+            {
+                if (File.Exists(tempPath))
+                {
+                    File.Delete(tempPath);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of temp export file.
+            }
+        }
+
+        var fileName = LayoutLauncher.SanitizeFileName(spec.DrawingName);
+        var saved = await repository.SaveLayoutDrawingAsync(
+            projectId,
+            spec.DrawingName,
+            fileName,
+            spec.PageFormat,
+            pageCount,
+            spec.Summary.UniquePanelCount,
+            spec.Summary.TotalPanelCount,
+            spec.Summary.TotalHoleCount,
+            content,
+            cancellationToken);
+
+        string? localFilePath = null;
+        var openedInLayout = false;
+        if (request?.OpenInLayout ?? true)
+        {
+            (localFilePath, openedInLayout) = await LayoutLauncher.WriteAndOpenAsync(
+                saved.Id,
+                saved.FileName,
+                content,
+                cancellationToken);
+        }
+
+        return new GenerateLayoutDrawingResult(saved, has3dView, openedInLayout, localFilePath);
+    }
+
+    public async Task<LayoutDrawingBinary> GetLayoutDrawingBinaryAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken)
+    {
+        if (store.Find(projectId) is null)
+        {
+            throw new ProjectNotFoundException(projectId);
+        }
+        return await repository.GetLayoutDrawingContentAsync(projectId, drawingId, cancellationToken)
+            ?? throw new LayoutDrawingNotFoundException(projectId, drawingId);
+    }
+
+    public async Task<OpenLayoutDrawingResult> OpenLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken)
+    {
+        var binary = await GetLayoutDrawingBinaryAsync(projectId, drawingId, cancellationToken);
+        var (filePath, launched) = await LayoutLauncher.WriteAndOpenAsync(
+            binary.Id,
+            binary.FileName,
+            binary.Content,
+            cancellationToken);
+        return new OpenLayoutDrawingResult(binary.Id, binary.FileName, filePath, launched);
+    }
+
+    public async Task<bool> DeleteLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken)
+    {
+        if (store.Find(projectId) is null)
+        {
+            throw new ProjectNotFoundException(projectId);
+        }
+        return await repository.DeleteLayoutDrawingAsync(projectId, drawingId, cancellationToken);
     }
 
     public async Task<ProjectResponse> SaveProjectAsync(string projectId, CancellationToken cancellationToken)
@@ -590,10 +915,15 @@ public sealed class ProjectService(
         return new LoadProjectResult(project.Id, all.Length, all.Sum(container => container.Panels.Count));
     }
 
-    public Task<UnloadProjectResult> UnloadProjectAsync(string projectId, CancellationToken cancellationToken)
+    public async Task<UnloadProjectResult> UnloadProjectAsync(string projectId, CancellationToken cancellationToken)
     {
         var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
-        return sketchupBridgeClient.UnloadProjectAsync(project.Id, project.Name, cancellationToken);
+        var result = await sketchupBridgeClient.UnloadProjectAsync(project.Id, project.Name, cancellationToken);
+        if (string.Equals(selectionService.Current.ProjectId, projectId, StringComparison.Ordinal))
+        {
+            selectionService.Update(null, null);
+        }
+        return result;
     }
 
     public async Task<SketchupChangesResponse> ApplySketchupChangesAsync(

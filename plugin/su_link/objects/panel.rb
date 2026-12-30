@@ -84,9 +84,30 @@ module SketchupLink
       face(face_number).edge_mm
     end
 
+    # Active base datum faces of the panel (exactly one per opposing pair):
+    #   Width  (X): 3·В1 (default) or 4·В2
+    #   Height (Y): 1·Ш1 (default) or 2·Ш2
+    #   Thick  (Z): 6·Низ (default) or 5·Верх
+    def base_face_for_width
+      @faces[PanelFace::H2]&.is_base && !@faces[PanelFace::H1]&.is_base ? PanelFace::H2 : PanelFace::H1
+    end
+
+    def base_face_for_height
+      @faces[PanelFace::W2]&.is_base && !@faces[PanelFace::W1]&.is_base ? PanelFace::W2 : PanelFace::W1
+    end
+
+    def base_face_for_thickness
+      @faces[PanelFace::TOP]&.is_base && !@faces[PanelFace::BOTTOM]&.is_base ? PanelFace::TOP : PanelFace::BOTTOM
+    end
+
     # Drillings referencing this panel (stored separately in ObjectRegistry).
     def drillings
       SketchupLink.object_registry.drillings_for_panel(@id)
+    end
+
+    # Cutouts referencing this panel (stored separately in ObjectRegistry).
+    def cutouts
+      SketchupLink.object_registry.cutouts_for_panel(@id)
     end
 
     # Finds the SketchUp child markup group representing a specific Drilling on this panel.
@@ -110,6 +131,60 @@ module SketchupLink
       end
     end
 
+    # Finds the SketchUp child markup group representing a specific Cutout on this panel.
+    def cutout_group(cutout_id, model = Sketchup.active_model)
+      group = entity(model)
+      return nil unless group
+
+      group.entities.grep(Sketchup::Group).find do |child|
+        child.valid? && child.get_attribute(DICT_NAME, 'cutout_id') == cutout_id
+      end
+    end
+
+    # Finds the SketchUp child markup group representing a single shape inside a Cutout.
+    def cutout_shape_group(cutout_id, shape_index, model = Sketchup.active_model)
+      c_group = cutout_group(cutout_id, model)
+      return nil unless c_group
+
+      target_index = shape_index.to_i
+      c_group.entities.grep(Sketchup::Group).find do |child|
+        child.valid? && child.get_attribute(DICT_NAME, 'shape_index') == target_index
+      end
+    end
+
+    # Returns all outer Sketchup::Face entities inside the panel group belonging to the
+    # canonical numbered face (1: Ш1, 2: Ш2, 3: В1, 4: В2, 5: Верх, 6: Низ).
+    def face_entities(face_number, model = Sketchup.active_model)
+      group = entity(model)
+      return [] unless group && group.valid?
+
+      num = face_number.to_i
+      expected_normal, axis, target_coord = face_plane_spec(num)
+      return [] unless expected_normal
+
+      eps = 0.05.mm
+      group.entities.grep(Sketchup::Face).select do |su_face|
+        next false unless su_face.valid?
+        next false unless su_face.normal.dot(expected_normal) > 0.99
+
+        su_face.vertices.all? { |v| (v.position.public_send(axis) - target_coord).abs < eps }
+      end
+    end
+
+    # Identifies which canonical numbered face (1..6) an outer Sketchup::Face of this
+    # panel belongs to, or nil for internal faces (e.g. drilled hole walls).
+    def face_number_for_entity(su_face)
+      return nil unless su_face.is_a?(Sketchup::Face) && su_face.valid?
+
+      eps = 0.05.mm
+      PanelFace::ALL_NUMBERS.find do |num|
+        expected_normal, axis, target_coord = face_plane_spec(num)
+        next false unless su_face.normal.dot(expected_normal) > 0.99
+
+        su_face.vertices.all? { |v| (v.position.public_send(axis) - target_coord).abs < eps }
+      end
+    end
+
     # Returns [u_max_mm, v_max_mm, max_depth_mm] for the numbered face (1..6).
     def face_dimensions_mm(face_number)
       face(face_number).dimensions_mm
@@ -123,6 +198,11 @@ module SketchupLink
     # Unit vectors [u_vec, v_vec] spanning the 2D coordinate system of face_number (1..6).
     def face_axes_3d(face_number)
       face(face_number).axes_3d
+    end
+
+    # Returns [u_base_face_number, v_base_face_number] where U = 0 and V = 0 on face_number (1..6).
+    def face_axis_base_faces(face_number)
+      face(face_number).axis_base_faces
     end
 
     # Maps 2D local coordinates (u_mm, v_mm) on face_number (1..6) to a 3D Point3d in panel
@@ -251,7 +331,7 @@ module SketchupLink
       size = properties.select { |name, _value| SIZE_PROPERTIES.include?(name) }
       has_faces = properties.key?(FACES_PROPERTY)
       previous_size = [@width_mm, @height_mm, @thickness_mm]
-      previous_edges = snapshot_edges
+      previous_faces = snapshot_faces
 
       model = Sketchup.active_model
       EditContext.with_panel_closed(model, self) do
@@ -273,7 +353,7 @@ module SketchupLink
         rescue StandardError
           model.abort_operation
           @width_mm, @height_mm, @thickness_mm = previous_size
-          restore_edges(previous_edges)
+          restore_faces(previous_faces)
           raise
         end
       end
@@ -353,17 +433,383 @@ module SketchupLink
       e3 = (edge_mm(PanelFace::H1) || 0.0).mm
       e4 = (edge_mm(PanelFace::H2) || 0.0).mm
 
-      if e1 == 0 && e2 == 0 && e3 == 0 && e4 == 0
-        build_plain_box(entities, w, h, t, core_color)
+      panel_cutouts = cutouts
+      applied_cutouts = panel_cutouts.select(&:applied)
+      inner_color = bore_color(core_color)
+
+      if applied_cutouts.empty?
+        build_box_geometry(entities, w, h, t, e1, e2, e3, e4, core_color)
       else
-        build_banded_box(entities, w, h, t, e1, e2, e3, e4, core_color)
+        body = entities.add_group
+        build_box_geometry(body.entities, w, h, t, e1, e2, e3, e4, core_color)
+        body = apply_cutout_solids(entities, body, applied_cutouts, inner_color)
+        body.explode if body && body.valid?
       end
 
       panel_drillings = drillings
       unless panel_drillings.empty?
         applied_drillings = panel_drillings.select(&:applied)
-        apply_drilling_holes(entities, applied_drillings, bore_color(core_color)) unless applied_drillings.empty?
+        apply_drilling_holes(entities, applied_drillings, inner_color) unless applied_drillings.empty?
         build_drilling_markup(entities, panel_drillings)
+      end
+
+      build_cutout_markup(entities, panel_cutouts) unless panel_cutouts.empty?
+    end
+
+    def build_box_geometry(entities, w, h, t, e1, e2, e3, e4, core_color)
+      if e1 == 0 && e2 == 0 && e3 == 0 && e4 == 0
+        build_plain_box(entities, w, h, t, core_color)
+      else
+        build_banded_box(entities, w, h, t, e1, e2, e3, e4, core_color)
+      end
+    end
+
+    # Applies all through-cutouts onto the manifold panel body group via Solid Tools subtraction.
+    # Each cutter solid is oversized past the entry/exit faces and outer boundary edges so there
+    # are zero coplanar faces and edge-banding strips remain cleanly preserved on uncut surfaces.
+    def apply_cutout_solids(entities, body, applied_cutouts, inner_color)
+      applied_cutouts.each do |cutout|
+        cutout.shapes.each do |shape|
+          body = cut_single_shape_solid(entities, body, cutout.face_number, shape, inner_color)
+        end
+      end
+      body
+    end
+
+    def cut_single_shape_solid(entities, body, face_number, shape, inner_color)
+      return body unless body && body.valid?
+
+      u_max, v_max, max_depth = face_dimensions_mm(face_number)
+      normal = face_outward_normal(face_number)
+      pad_mm = 2.0
+
+      pts_2d = cutout_cutter_polygon_2d(shape, u_max, v_max, pad_mm)
+      return body if pts_2d.nil? || pts_2d.length < 3
+
+      pts_3d = pts_2d.map { |u, v| face_point_3d(face_number, u, v, pad_mm) }
+      cutter = entities.add_group
+      c_entities = cutter.entities
+      face = c_entities.add_face(pts_3d)
+      unless face && face.valid?
+        cutter.erase! if cutter.valid?
+        return body
+      end
+
+      face.reverse! if face.normal.dot(normal) < 0
+      face.pushpull(-(max_depth + 2.0 * pad_mm).mm)
+      c_entities.grep(Sketchup::Face).each do |f|
+        f.material = inner_color
+        f.back_material = inner_color
+      end
+
+      unless body.manifold? && cutter.manifold? && cutter.respond_to?(:subtract)
+        puts "SketchUp Link skipped cutout on panel #{@id}: non-manifold solid (body=#{body.manifold?}, cutter=#{cutter.manifold?})."
+        cutter.erase! if cutter.valid?
+        return body
+      end
+
+      # SketchUp Ruby API: receiver.subtract(target) computes target - receiver (this is subtracted from arg).
+      result = cutter.subtract(body)
+      if result && result.valid?
+        result
+      else
+        cutter.erase! if cutter.valid?
+        body
+      end
+    rescue StandardError => error
+      puts "SketchUp Link could not apply cutout shape on panel #{@id} face #{face_number}: #{error.message}"
+      cutter.erase! if defined?(cutter) && cutter && cutter.valid?
+      body
+    end
+
+    def cutout_cutter_polygon_2d(shape, u_max, v_max, pad_mm)
+      case shape[:kind]
+      when 'fillet'
+        cutout_fillet_cutter_2d(shape[:corner], shape[:radius_mm].to_f, shape[:segments] || 16, u_max, v_max, pad_mm)
+      when 'rect'
+        u0 = shape[:u_mm].to_f
+        v0 = shape[:v_mm].to_f
+        u1 = u0 + shape[:width_u_mm].to_f
+        v1 = v0 + shape[:height_v_mm].to_f
+        ext_u0 = u0 <= 0.05
+        ext_u1 = u1 >= u_max - 0.05
+        ext_v0 = v0 <= 0.05
+        ext_v1 = v1 >= v_max - 0.05
+        cu0 = ext_u0 ? -pad_mm : u0
+        cu1 = ext_u1 ? u_max + pad_mm : u1
+        cv0 = ext_v0 ? -pad_mm : v0
+        cv1 = ext_v1 ? v_max + pad_mm : v1
+        cr = shape[:corner_radius_mm].to_f
+        rounded_rect_polygon_2d(
+          cu0, cv0, cu1, cv1,
+          r_bl: (!ext_u0 && !ext_v0) ? cr : 0.0,
+          r_br: (!ext_u1 && !ext_v0) ? cr : 0.0,
+          r_tr: (!ext_u1 && !ext_v1) ? cr : 0.0,
+          r_tl: (!ext_u0 && !ext_v1) ? cr : 0.0
+        )
+      when 'circle'
+        cu = shape[:u_mm].to_f
+        cv = shape[:v_mm].to_f
+        r = shape[:radius_mm].to_f
+        segs = [[shape[:segments].to_i, 8].max, 64].min
+        (0...segs).map do |i|
+          a = 2.0 * Math::PI * i / segs
+          [cu + r * Math.cos(a), cv + r * Math.sin(a)]
+        end
+      end
+    end
+
+    def cutout_fillet_cutter_2d(corner, r, segs, u_max, v_max, pad)
+      return nil if r <= 0.1 || r >= [u_max, v_max].min
+
+      n = [[segs.to_i, 4].max, 64].min
+      pts = []
+      case corner
+      when 'u0_v0'
+        pts << [r, -pad] << [r, 0.0]
+        (1...n).each do |i|
+          a = 1.5 * Math::PI - 0.5 * Math::PI * i / n
+          pts << [r + r * Math.cos(a), r + r * Math.sin(a)]
+        end
+        pts << [0.0, r] << [-pad, r] << [-pad, -pad]
+      when 'u1_v0'
+        pts << [u_max + pad, r] << [u_max, r]
+        (1...n).each do |i|
+          a = -0.5 * Math::PI * i / n
+          pts << [u_max - r + r * Math.cos(a), r + r * Math.sin(a)]
+        end
+        pts << [u_max - r, 0.0] << [u_max - r, -pad] << [u_max + pad, -pad]
+      when 'u1_v1'
+        pts << [u_max - r, v_max + pad] << [u_max - r, v_max]
+        (1...n).each do |i|
+          a = 0.5 * Math::PI - 0.5 * Math::PI * i / n
+          pts << [u_max - r + r * Math.cos(a), v_max - r + r * Math.sin(a)]
+        end
+        pts << [u_max, v_max - r] << [u_max + pad, v_max - r] << [u_max + pad, v_max + pad]
+      when 'u0_v1'
+        pts << [-pad, v_max - r] << [0.0, v_max - r]
+        (1...n).each do |i|
+          a = Math::PI - 0.5 * Math::PI * i / n
+          pts << [r + r * Math.cos(a), v_max - r + r * Math.sin(a)]
+        end
+        pts << [r, v_max] << [r, v_max + pad] << [-pad, v_max + pad]
+      else
+        return nil
+      end
+      dedupe_polygon_2d(pts)
+    end
+
+    def cutout_fillet_arc_2d(corner, r, segs, u_max, v_max)
+      n = [[segs.to_i, 4].max, 64].min
+      case corner
+      when 'u0_v0'
+        cx = r
+        cy = r
+        corner_pt = [0.0, 0.0]
+        arc = (0..n).map { |i| a = 1.5 * Math::PI - 0.5 * Math::PI * i / n; [cx + r * Math.cos(a), cy + r * Math.sin(a)] }
+      when 'u1_v0'
+        cx = u_max - r
+        cy = r
+        corner_pt = [u_max, 0.0]
+        arc = (0..n).map { |i| a = -0.5 * Math::PI * i / n; [cx + r * Math.cos(a), cy + r * Math.sin(a)] }
+      when 'u1_v1'
+        cx = u_max - r
+        cy = v_max - r
+        corner_pt = [u_max, v_max]
+        arc = (0..n).map { |i| a = 0.5 * Math::PI - 0.5 * Math::PI * i / n; [cx + r * Math.cos(a), cy + r * Math.sin(a)] }
+      when 'u0_v1'
+        cx = r
+        cy = v_max - r
+        corner_pt = [0.0, v_max]
+        arc = (0..n).map { |i| a = Math::PI - 0.5 * Math::PI * i / n; [cx + r * Math.cos(a), cy + r * Math.sin(a)] }
+      else
+        return nil
+      end
+      { center: [cx, cy], corner: corner_pt, arc: arc }
+    end
+
+    def rounded_rect_polygon_2d(u0, v0, u1, v1, r_bl: 0.0, r_br: 0.0, r_tr: 0.0, r_tl: 0.0, segs: 8)
+      max_r = [((u1 - u0) / 2.0) - 0.05, ((v1 - v0) / 2.0) - 0.05, 0.0].max
+      r_bl = [r_bl.to_f, max_r].min
+      r_br = [r_br.to_f, max_r].min
+      r_tr = [r_tr.to_f, max_r].min
+      r_tl = [r_tl.to_f, max_r].min
+      pts = []
+
+      # Bottom-left (u0, v0)
+      if r_bl > 0.1
+        (0..segs).each { |i| a = Math::PI + 0.5 * Math::PI * i / segs; pts << [u0 + r_bl + r_bl * Math.cos(a), v0 + r_bl + r_bl * Math.sin(a)] }
+      else
+        pts << [u0, v0]
+      end
+      # Bottom-right (u1, v0)
+      if r_br > 0.1
+        (0..segs).each { |i| a = 1.5 * Math::PI + 0.5 * Math::PI * i / segs; pts << [u1 - r_br + r_br * Math.cos(a), v0 + r_br + r_br * Math.sin(a)] }
+      else
+        pts << [u1, v0]
+      end
+      # Top-right (u1, v1)
+      if r_tr > 0.1
+        (0..segs).each { |i| a = 0.5 * Math::PI * i / segs; pts << [u1 - r_tr + r_tr * Math.cos(a), v1 - r_tr + r_tr * Math.sin(a)] }
+      else
+        pts << [u1, v1]
+      end
+      # Top-left (u0, v1)
+      if r_tl > 0.1
+        (0..segs).each { |i| a = 0.5 * Math::PI + 0.5 * Math::PI * i / segs; pts << [u0 + r_tl + r_tl * Math.cos(a), v1 - r_tl + r_tl * Math.sin(a)] }
+      else
+        pts << [u0, v1]
+      end
+
+      dedupe_polygon_2d(pts)
+    end
+
+    def dedupe_polygon_2d(pts)
+      result = []
+      pts.each do |pt|
+        if result.empty? || (pt[0] - result.last[0]).abs > 0.01 || (pt[1] - result.last[1]).abs > 0.01
+          result << pt
+        end
+      end
+      if result.length > 1 && (result.first[0] - result.last[0]).abs <= 0.01 && (result.first[1] - result.last[1]).abs <= 0.01
+        result.pop
+      end
+      result
+    end
+
+    # Draws non-destructive cutout contours, base-edge highlight, construction points and base axes
+    # slightly proud of the target face so cutouts can be previewed and selected in SketchUp.
+    def build_cutout_markup(entities, panel_cutouts)
+      offset_mm = 0.25
+
+      panel_cutouts.each do |cutout|
+        markup = entities.add_group
+        markup.name = cutout.name
+        markup.set_attribute(DICT_NAME, 'markup', true)
+        markup.set_attribute(DICT_NAME, 'cutout_id', cutout.id)
+        m_entities = markup.entities
+
+        face_num = cutout.face_number
+        u_max, v_max, _max_depth = face_dimensions_mm(face_num)
+        normal = face_outward_normal(face_num)
+        u_vec, v_vec = face_axes_3d(face_num)
+
+        # Highlight the base reference edge of the cutout drawing on the target face.
+        draw_cutout_reference_edge(m_entities, face_num, cutout.reference_edge, u_max, v_max, offset_mm)
+
+        cutout.shapes.each_with_index do |shape, shape_index|
+          shape_grp = m_entities.add_group
+          shape_grp.name = cutout_shape_label(shape, shape_index)
+          shape_grp.set_attribute(DICT_NAME, 'markup', true)
+          shape_grp.set_attribute(DICT_NAME, 'cutout_id', cutout.id)
+          shape_grp.set_attribute(DICT_NAME, 'shape_index', shape_index)
+          shape_grp.set_attribute(DICT_NAME, 'shape_id', "#{cutout.id}:shape:#{shape_index}")
+          s_entities = shape_grp.entities
+
+          case shape[:kind]
+          when 'fillet'
+            info = cutout_fillet_arc_2d(shape[:corner], shape[:radius_mm].to_f, shape[:segments] || 16, u_max, v_max)
+            next unless info
+
+            arc_3d = info[:arc].map { |u, v| face_point_3d(face_num, u, v, offset_mm) }
+            s_entities.add_curve(arc_3d)
+            center_3d = face_point_3d(face_num, info[:center][0], info[:center][1], offset_mm)
+            s_entities.add_cpoint(center_3d)
+            unless cutout.applied
+              corner_3d = face_point_3d(face_num, info[:corner][0], info[:corner][1], offset_mm)
+              s_entities.add_line(arc_3d.first, corner_3d)
+              s_entities.add_line(corner_3d, arc_3d.last)
+            end
+          when 'rect'
+            u0 = shape[:u_mm].to_f
+            v0 = shape[:v_mm].to_f
+            wu = shape[:width_u_mm].to_f
+            hv = shape[:height_v_mm].to_f
+            u1 = u0 + wu
+            v1 = v0 + hv
+            cr = shape[:corner_radius_mm].to_f
+            ext_u0 = u0 <= 0.05
+            ext_u1 = u1 >= u_max - 0.05
+            ext_v0 = v0 <= 0.05
+            ext_v1 = v1 >= v_max - 0.05
+            loop_2d = rounded_rect_polygon_2d(
+              u0, v0, u1, v1,
+              r_bl: (!ext_u0 && !ext_v0) ? cr : 0.0,
+              r_br: (!ext_u1 && !ext_v0) ? cr : 0.0,
+              r_tr: (!ext_u1 && !ext_v1) ? cr : 0.0,
+              r_tl: (!ext_u0 && !ext_v1) ? cr : 0.0
+            )
+            loop_3d = loop_2d.map { |u, v| face_point_3d(face_num, u, v, offset_mm) }
+            loop_3d.each_with_index do |pt, idx|
+              nxt = loop_3d[(idx + 1) % loop_3d.length]
+              s_entities.add_line(pt, nxt) if pt.distance(nxt) > 0.02.mm
+            end
+            center_3d = face_point_3d(face_num, u0 + wu / 2.0, v0 + hv / 2.0, offset_mm)
+            s_entities.add_cpoint(center_3d)
+            unless cutout.applied
+              s_entities.add_line(
+                face_point_3d(face_num, u0, v0, offset_mm),
+                face_point_3d(face_num, u1, v1, offset_mm)
+              )
+              s_entities.add_line(
+                face_point_3d(face_num, u1, v0, offset_mm),
+                face_point_3d(face_num, u0, v1, offset_mm)
+              )
+            end
+          when 'circle'
+            cu = shape[:u_mm].to_f
+            cv = shape[:v_mm].to_f
+            r = shape[:radius_mm].to_f
+            segs = [[shape[:segments].to_i, 8].max, 64].min
+            center_3d = face_point_3d(face_num, cu, cv, offset_mm)
+            s_entities.add_cpoint(center_3d)
+            s_entities.add_circle(center_3d, normal, r.mm, segs)
+            cross = [3.5, r * 0.35].min.mm
+            du = u_vec.clone
+            du.length = cross
+            dv = v_vec.clone
+            dv.length = cross
+            s_entities.add_line(center_3d.offset(du), center_3d.offset(du.reverse))
+            s_entities.add_line(center_3d.offset(dv), center_3d.offset(dv.reverse))
+          end
+
+          shape_grp.erase! if s_entities.length == 0
+        end
+
+        build_face_axes_markup(m_entities, face_num, 'cutout_id', cutout.id, offset_mm + 0.05)
+
+        markup.erase! if m_entities.length == 0
+      end
+    end
+
+    def draw_cutout_reference_edge(m_entities, face_num, ref_edge, u_max, v_max, offset_mm)
+      u_base_num, v_base_num = face_axis_base_faces(face_num)
+      p1, p2 = if ref_edge == v_base_num
+                 [face_point_3d(face_num, 0.0, 0.0, offset_mm), face_point_3d(face_num, u_max, 0.0, offset_mm)]
+               elsif ref_edge == PanelFace.opposite_face(v_base_num)
+                 [face_point_3d(face_num, 0.0, v_max, offset_mm), face_point_3d(face_num, u_max, v_max, offset_mm)]
+               elsif ref_edge == u_base_num
+                 [face_point_3d(face_num, 0.0, 0.0, offset_mm), face_point_3d(face_num, 0.0, v_max, offset_mm)]
+               elsif ref_edge == PanelFace.opposite_face(u_base_num)
+                 [face_point_3d(face_num, u_max, 0.0, offset_mm), face_point_3d(face_num, u_max, v_max, offset_mm)]
+               end
+      return unless p1 && p2 && p1.distance(p2) > 0.05.mm
+
+      edge = m_entities.add_line(p1, p2)
+      edge.material = Sketchup::Color.new(245, 158, 11) if edge
+    end
+
+    def cutout_shape_label(shape, idx)
+      n = idx + 1
+      case shape[:kind]
+      when 'fillet'
+        "Скругление ##{n} R#{format_axis_mm(shape[:radius_mm])} (#{shape[:corner]})"
+      when 'rect'
+        "Выпил ##{n} #{format_axis_mm(shape[:width_u_mm])}×#{format_axis_mm(shape[:height_v_mm])} (#{format_axis_mm(shape[:u_mm])}, #{format_axis_mm(shape[:v_mm])})"
+      when 'circle'
+        "Круглый вырез ##{n} Ø#{format_axis_mm(shape[:radius_mm].to_f * 2)} (#{format_axis_mm(shape[:u_mm])}, #{format_axis_mm(shape[:v_mm])})"
+      else
+        "Вырез ##{n}"
       end
     end
 
@@ -392,6 +838,8 @@ module SketchupLink
       end
 
       flat_cylinders = []
+      flip_w = base_face_for_width == PanelFace::H2
+      flip_h = base_face_for_height == PanelFace::W2
       flat_holes.each do |face_number, hole|
         cut_depth = cut_single_hole(entities, face_number, hole, inner_color, nil)
         next unless cut_depth && cut_depth > 0
@@ -399,9 +847,11 @@ module SketchupLink
         r = hole[:diameter_mm] / 2.0
         z_min = face_number == 5 ? (@thickness_mm - cut_depth) : 0.0
         z_max = face_number == 5 ? @thickness_mm.to_f : cut_depth
+        phys_x = flip_w ? (@width_mm - hole[:u_mm]) : hole[:u_mm]
+        phys_y = flip_h ? (@height_mm - hole[:v_mm]) : hole[:v_mm]
         flat_cylinders << {
-          x_mm: hole[:u_mm],
-          y_mm: hole[:v_mm],
+          x_mm: phys_x,
+          y_mm: phys_y,
           z_min_mm: z_min,
           z_max_mm: z_max,
           r_mm: r
@@ -418,25 +868,32 @@ module SketchupLink
       return nil if flat_cylinders.empty?
 
       r_edge = hole[:diameter_mm] / 2.0
-      u = hole[:u_mm]
-      v = hole[:v_mm]
+      flip_w = base_face_for_width == PanelFace::H2
+      flip_h = base_face_for_height == PanelFace::W2
+      flip_t = base_face_for_thickness == PanelFace::TOP
+      u_raw = hole[:u_mm]
+      v_phys = flip_t ? (@thickness_mm - hole[:v_mm]) : hole[:v_mm]
       limit = nil
 
       flat_cylinders.each do |cyl|
-        next if (v + r_edge) < cyl[:z_min_mm] - 0.1 || (v - r_edge) > cyl[:z_max_mm] + 0.1
+        next if (v_phys + r_edge) < cyl[:z_min_mm] - 0.1 || (v_phys - r_edge) > cyl[:z_max_mm] + 0.1
 
         wall_dist = case face_number
                     when 1
-                      next unless (u - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
+                      u_phys = flip_w ? (@width_mm - u_raw) : u_raw
+                      next unless (u_phys - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
                       cyl[:y_mm] - cyl[:r_mm]
                     when 2
-                      next unless (u - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
+                      u_phys = flip_w ? (@width_mm - u_raw) : u_raw
+                      next unless (u_phys - cyl[:x_mm]).abs < (cyl[:r_mm] + r_edge)
                       (@height_mm - cyl[:y_mm]) - cyl[:r_mm]
                     when 3
-                      next unless (u - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
+                      u_phys = flip_h ? (@height_mm - u_raw) : u_raw
+                      next unless (u_phys - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
                       cyl[:x_mm] - cyl[:r_mm]
                     when 4
-                      next unless (u - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
+                      u_phys = flip_h ? (@height_mm - u_raw) : u_raw
+                      next unless (u_phys - cyl[:y_mm]).abs < (cyl[:r_mm] + r_edge)
                       (@width_mm - cyl[:x_mm]) - cyl[:r_mm]
                     end
         next unless wall_dist && wall_dist > 1.0
@@ -551,8 +1008,115 @@ module SketchupLink
           h_entities.add_circle(center, normal, (hole[:diameter_mm] / 2.0).mm, 24)
         end
 
+        build_face_axes_markup(m_entities, face, 'drilling_id', drilling.id, offset_mm + 0.05)
+
         markup.erase! if m_entities.length == 0
       end
+    end
+
+    # Adds a child subgroup inside a Drilling or Cutout markup group showing the panel's
+    # active base-face coordinate system on the target face:
+    # - origin (U=0, V=0) at the intersection of the panel's base faces,
+    # - red +U arrow starting on the U=0 base face,
+    # - green +V arrow starting on the V=0 base face.
+    def build_face_axes_markup(m_entities, face_num, owner_attr_key, owner_id, offset_mm)
+      u_max, v_max, _max_depth = face_dimensions_mm(face_num)
+      return if u_max <= 1.0 || v_max <= 1.0
+
+      normal = face_outward_normal(face_num)
+      u_base_num, v_base_num = face_axis_base_faces(face_num)
+      u_base_def = PanelFace.definition(u_base_num)
+      v_base_def = PanelFace.definition(v_base_num)
+      u_base_label = "#{u_base_def[:number]}·#{u_base_def[:code]}"
+      v_base_label = "#{v_base_def[:number]}·#{v_base_def[:code]}"
+
+      axes_grp = m_entities.add_group
+      axes_grp.name = "Базовые оси U (от #{u_base_label}), V (от #{v_base_label})"
+      axes_grp.set_attribute(DICT_NAME, 'markup', true)
+      axes_grp.set_attribute(DICT_NAME, owner_attr_key, owner_id)
+      axes_grp.set_attribute(DICT_NAME, 'axes_helper', true)
+      a_entities = axes_grp.entities
+
+      is_flat = PanelFace.definition(face_num)[:kind] == 'face'
+      margin = is_flat ? [3.0, u_max * 0.08, v_max * 0.08].min : [2.0, u_max * 0.08, v_max * 0.22].min
+
+      # Exact (U=0, V=0) origin corner at the panel's active base faces.
+      origin_pt = face_point_3d(face_num, 0.0, 0.0, offset_mm)
+      a_entities.add_cpoint(origin_pt)
+
+      # Red +U arrow: tail rests directly on the U=0 base face, shifted inward by `margin` along V.
+      u_len = is_flat ? [45.0, u_max * 0.28].min : [40.0, u_max * 0.25].min
+      if u_len > 2.0
+        u_start = face_point_3d(face_num, 0.0, margin, offset_mm)
+        u_end = face_point_3d(face_num, u_len, margin, offset_mm)
+        draw_face_arrow(
+          a_entities,
+          u_start,
+          u_end,
+          normal,
+          Sketchup::Color.new(239, 68, 68),
+          max_head_mm: is_flat ? 6.0 : 4.5,
+          base_tick_mm: is_flat ? 3.0 : 2.0
+        )
+      end
+
+      # Green +V arrow: tail rests directly on the V=0 base face, shifted inward by `margin` along U.
+      v_len = is_flat ? [45.0, v_max * 0.28].min : [14.0, v_max * 0.72].min
+      if v_len > 2.0
+        v_start = face_point_3d(face_num, margin, 0.0, offset_mm)
+        v_end = face_point_3d(face_num, margin, v_len, offset_mm)
+        draw_face_arrow(
+          a_entities,
+          v_start,
+          v_end,
+          normal,
+          Sketchup::Color.new(34, 197, 94),
+          max_head_mm: is_flat ? 6.0 : 3.5,
+          base_tick_mm: is_flat ? 3.0 : 2.0
+        )
+      end
+
+      axes_grp.erase! if a_entities.length == 0
+    end
+
+    def draw_face_arrow(entities, start_pt, end_pt, normal, color, max_head_mm: 6.0, base_tick_mm: 3.0)
+      dist = start_pt.distance(end_pt)
+      return if dist <= 0.5.mm
+
+      dir = end_pt - start_pt
+      dir.length = 1.0
+      perp = normal * dir
+      return if perp.length < 1e-6
+
+      perp.length = 1.0
+      dist_mm = dist.to_mm
+      head_len = [dist_mm * 0.36, max_head_mm].min.mm
+      head_half_w = (head_len.to_mm * 0.38).mm
+
+      shaft_end = end_pt.offset(dir.reverse, head_len)
+      shaft = entities.add_line(start_pt, shaft_end)
+      shaft.material = color if shaft
+
+      if base_tick_mm > 0
+        tick_vec = perp.clone
+        tick_vec.length = base_tick_mm.mm
+        tick = entities.add_line(start_pt.offset(tick_vec), start_pt.offset(tick_vec.reverse))
+        tick.material = color if tick
+      end
+
+      left_wing = shaft_end.offset(perp, head_half_w)
+      right_wing = shaft_end.offset(perp.reverse, head_half_w)
+      head_face = entities.add_face([end_pt, left_wing, right_wing])
+      if head_face
+        head_face.reverse! if head_face.normal.dot(normal) < 0
+        head_face.material = color
+        head_face.back_material = color
+      end
+    end
+
+    def format_axis_mm(value)
+      rounded = value.to_f.round(1)
+      rounded == rounded.to_i ? rounded.to_i.to_s : format('%.1f', rounded)
     end
 
     def build_plain_box(entities, w, h, t, core_color)
@@ -704,22 +1268,50 @@ module SketchupLink
     end
 
     def build_faces(raw_faces)
-      edges_by_number = extract_face_edges(raw_faces)
-      PanelFace::ALL_NUMBERS.each_with_object({}) do |number, result|
-        result[number] = PanelFace.new(panel: self, number: number, edge_mm: edges_by_number[number])
+      edges_by_number, bases_by_number = extract_face_properties(raw_faces)
+      faces = PanelFace::ALL_NUMBERS.each_with_object({}) do |number, result|
+        result[number] = PanelFace.new(
+          panel: self,
+          number: number,
+          edge_mm: edges_by_number[number],
+          is_base: bases_by_number.key?(number) ? bases_by_number[number] : nil
+        )
       end
+      normalize_base_faces!(faces)
+      faces
     end
 
     def apply_faces_update!(raw_faces)
-      extract_face_edges(raw_faces).each do |number, edge_value|
+      edges_by_number, bases_by_number = extract_face_properties(raw_faces)
+      edges_by_number.each do |number, edge_value|
         face(number).edge_mm = edge_value
+      end
+      unless bases_by_number.empty?
+        bases_by_number.each do |number, is_base|
+          face(number).is_base = !!is_base
+          face(PanelFace.opposite_face(number)).is_base = !is_base if is_base
+        end
+        normalize_base_faces!(@faces)
       end
     end
 
-    def extract_face_edges(raw_faces)
-      return {} if raw_faces.nil?
+    def normalize_base_faces!(faces)
+      [
+        [PanelFace::W1, PanelFace::W2],
+        [PanelFace::H1, PanelFace::H2],
+        [PanelFace::BOTTOM, PanelFace::TOP]
+      ].each do |default_num, alt_num|
+        use_alt = faces[alt_num].is_base && !faces[default_num].is_base
+        faces[default_num].is_base = !use_alt
+        faces[alt_num].is_base = use_alt
+      end
+    end
+
+    def extract_face_properties(raw_faces)
+      return [{}, {}] if raw_faces.nil?
 
       edges = {}
+      bases = {}
       case raw_faces
       when Array
         raw_faces.each do |entry|
@@ -727,29 +1319,43 @@ module SketchupLink
 
           number = (entry['number'] || entry[:number]).to_i
           PanelFace.definition(number)
-          has_edge = entry.key?('edge_mm') || entry.key?(:edge_mm)
-          next unless has_edge
-
-          edges[number] = entry.key?('edge_mm') ? entry['edge_mm'] : entry[:edge_mm]
+          if entry.key?('edge_mm') || entry.key?(:edge_mm)
+            edges[number] = entry.key?('edge_mm') ? entry['edge_mm'] : entry[:edge_mm]
+          end
+          if entry.key?('is_base') || entry.key?(:is_base)
+            bases[number] = !!(entry.key?('is_base') ? entry['is_base'] : entry[:is_base])
+          end
         end
       when Hash
         raw_faces.each do |key, value|
           number = key.to_i
           PanelFace.definition(number)
-          edges[number] = value.is_a?(Hash) ? (value.key?('edge_mm') ? value['edge_mm'] : value[:edge_mm]) : value
+          if value.is_a?(Hash)
+            if value.key?('edge_mm') || value.key?(:edge_mm)
+              edges[number] = value.key?('edge_mm') ? value['edge_mm'] : value[:edge_mm]
+            end
+            if value.key?('is_base') || value.key?(:is_base)
+              bases[number] = !!(value.key?('is_base') ? value['is_base'] : value[:is_base])
+            end
+          else
+            edges[number] = value
+          end
         end
       else
         raise ArgumentError, 'faces must be an Array of face objects or a Hash keyed by face number (1..6).'
       end
-      edges
+      [edges, bases]
     end
 
-    def snapshot_edges
-      @faces.transform_values(&:edge_mm)
+    def snapshot_faces
+      @faces.transform_values { |f| [f.edge_mm, f.is_base] }
     end
 
-    def restore_edges(previous_edges)
-      previous_edges.each { |number, value| @faces[number].edge_mm = value }
+    def restore_faces(previous_faces)
+      previous_faces.each do |number, (edge_val, base_val)|
+        @faces[number].edge_mm = edge_val
+        @faces[number].is_base = base_val
+      end
     end
 
     def validate_edges!
@@ -787,6 +1393,17 @@ module SketchupLink
 
     def position_transformation
       Geom::Transformation.new(Geom::Point3d.new(@x_mm.mm, @y_mm.mm, @z_mm.mm))
+    end
+
+    def face_plane_spec(face_number)
+      case face_number
+      when PanelFace::W1 then [Geom::Vector3d.new(0, -1, 0), :y, 0.0]
+      when PanelFace::W2 then [Geom::Vector3d.new(0, 1, 0), :y, @height_mm.mm]
+      when PanelFace::H1 then [Geom::Vector3d.new(-1, 0, 0), :x, 0.0]
+      when PanelFace::H2 then [Geom::Vector3d.new(1, 0, 0), :x, @width_mm.mm]
+      when PanelFace::TOP then [Geom::Vector3d.new(0, 0, 1), :z, @thickness_mm.mm]
+      when PanelFace::BOTTOM then [Geom::Vector3d.new(0, 0, -1), :z, 0.0]
+      end
     end
 
   end

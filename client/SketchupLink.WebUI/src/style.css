@@ -326,12 +326,61 @@ h2 {
   margin-top: 8px;
 }
 
+.message-dock {
+  position: fixed;
+  right: 0;
+  bottom: 42px;
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(940px, 100%);
+  margin: 0 auto;
+  padding: 0 28px;
+  pointer-events: none;
+}
+
 .message {
-  margin: 0 0 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0;
   padding: 11px 14px;
   border: 1px solid;
   border-radius: 7px;
   font-size: 13px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
+  pointer-events: auto;
+}
+
+.message-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.message-close {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0.72;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.message-close:hover {
+  opacity: 1;
+  background: rgb(255 255 255 / 10%);
 }
 
 .message-success {
@@ -347,10 +396,6 @@ h2 {
 }
 
 /* --- Sections: projects list / current project ------------------------- */
-
-.topbar + .message {
-  margin-top: 22px;
-}
 
 .panel {
   margin-top: 26px;
@@ -795,12 +840,82 @@ h2 {
   gap: 8px;
 }
 
+.edge-preview-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, transform 80ms ease;
+}
+
+.edge-preview-btn:hover {
+  border-color: #4f627d;
+  background: rgb(141 185 245 / 12%);
+}
+
+.edge-preview-btn:active {
+  transform: scale(0.95);
+}
+
+.edge-preview-btn:focus-visible {
+  outline: 2px solid #8db9f5;
+  outline-offset: 1px;
+}
+
 .edge-preview {
+  display: block;
+  position: relative;
   flex: 0 0 auto;
   width: 24px;
   height: 18px;
   border-radius: 2px;
   background: rgb(255 255 255 / 4%);
+}
+
+.edge-preview-btn.selected-face-1 {
+  border-color: rgb(141 185 245 / 55%);
+  background: rgb(141 185 245 / 12%);
+}
+
+.edge-preview-btn.selected-face-1 .edge-preview {
+  box-shadow: 0 3px 0 0 #ffffff, 0 0 8px rgb(56 189 248 / 70%);
+}
+
+.edge-preview-btn.selected-face-2 {
+  border-color: rgb(141 185 245 / 55%);
+  background: rgb(141 185 245 / 12%);
+}
+
+.edge-preview-btn.selected-face-2 .edge-preview {
+  box-shadow: 0 -3px 0 0 #ffffff, 0 0 8px rgb(56 189 248 / 70%);
+}
+
+.edge-preview-btn.selected-face-3 {
+  border-color: rgb(141 185 245 / 55%);
+  background: rgb(141 185 245 / 12%);
+}
+
+.edge-preview-btn.selected-face-3 .edge-preview {
+  box-shadow: -3px 0 0 0 #ffffff, 0 0 8px rgb(56 189 248 / 70%);
+}
+
+.edge-preview-btn.selected-face-4 {
+  border-color: rgb(141 185 245 / 55%);
+  background: rgb(141 185 245 / 12%);
+}
+
+.edge-preview-btn.selected-face-4 .edge-preview {
+  box-shadow: 3px 0 0 0 #ffffff, 0 0 8px rgb(56 189 248 / 70%);
+}
+
+.edge-btn.is-selected-face {
+  outline: 2px solid #8db9f5;
+  outline-offset: 1px;
 }
 
 .edge-buttons {
@@ -1022,6 +1137,7 @@ h2 {
   right: 0;
   bottom: 0;
   left: 0;
+  z-index: 50;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1054,7 +1170,11 @@ h2 {
 
 @media (max-width: 600px) {
   .page {
-    padding: 24px 16px 36px;
+    padding: 24px 16px 84px;
+  }
+
+  .message-dock {
+    padding: 0 16px;
   }
 
   .topbar,
@@ -1199,6 +1319,73 @@ h2 {
   color: #bcd7fa;
 }
 
+.face-chip-base {
+  border-color: rgb(56 189 248 / 55%);
+  box-shadow: inset 0 -2px 0 rgb(56 189 248 / 70%);
+}
+
+.base-faces-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  border: 1px solid #263140;
+  border-radius: 6px;
+  background: #131923;
+}
+
+.base-pair-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.base-pair-label {
+  color: #8993a2;
+  font-size: 11px;
+}
+
+.base-pair-toggle {
+  display: inline-flex;
+  border: 1px solid #323e4f;
+  border-radius: 5px;
+  overflow: hidden;
+  background: #171f2a;
+}
+
+.base-face-btn {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8993a2;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.base-face-btn + .base-face-btn {
+  border-left: 1px solid #323e4f;
+}
+
+.base-face-btn:hover:not(:disabled) {
+  color: #e8edf4;
+  background: #232e3d;
+}
+
+.base-face-btn.active {
+  color: #0b1623;
+  background: #38bdf8;
+  cursor: default;
+}
+
+.base-face-btn:disabled:not(.active) {
+  opacity: 0.45;
+  cursor: wait;
+}
+
 .drilling-header-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1316,7 +1503,7 @@ h2 {
 .drilling-svg-wrap {
   flex: 1 1 200px;
   max-width: 280px;
-  height: 110px;
+  height: 126px;
   padding: 6px;
   border: 1px solid #2a3545;
   border-radius: 6px;
@@ -1336,6 +1523,69 @@ h2 {
   stroke: #5b6d85;
 }
 
+.svg-ref-edge {
+  stroke: #38bdf8;
+  stroke-linecap: round;
+}
+
+.svg-side-label {
+  fill: #7f8ea3;
+  font-family: inherit;
+  font-weight: 600;
+  user-select: none;
+}
+
+.svg-side-label.is-base {
+  fill: #e2e8f0;
+  font-weight: 700;
+}
+
+.svg-side-label.is-ref {
+  fill: #38bdf8;
+  font-weight: 700;
+}
+
+.preview-ref-edge {
+  color: #38bdf8;
+}
+
+.svg-axis-u {
+  stroke: #ef4444;
+  stroke-linecap: round;
+}
+
+.svg-axis-u-head,
+.svg-axis-u-text {
+  fill: #ef4444;
+  font-weight: 700;
+  user-select: none;
+}
+
+.svg-axis-v {
+  stroke: #22c55e;
+  stroke-linecap: round;
+}
+
+.svg-axis-v-head,
+.svg-axis-v-text {
+  fill: #22c55e;
+  font-weight: 700;
+  user-select: none;
+}
+
+.axis-tag {
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.axis-tag.axis-u {
+  color: #f87171;
+}
+
+.axis-tag.axis-v {
+  color: #4ade80;
+}
+
 .svg-drilling-line {
   stroke: #f59e0b;
   stroke-dasharray: 6 4;
@@ -1344,6 +1594,55 @@ h2 {
 .svg-hole {
   fill: rgb(250 204 21 / 30%);
   stroke: #facc15;
+}
+
+/* --- Panel cutouts subtree (Вырезы: скругления, пазы, выпилы) --------- */
+
+.cutout-toggle-btn.has-cutouts {
+  color: #f9a8d4;
+  border-color: rgb(244 114 182 / 48%);
+  background: rgb(244 114 182 / 12%);
+}
+
+.cutout-toggle-btn.all-applied {
+  color: #86efac;
+  border-color: rgb(95 207 138 / 48%);
+  background: rgb(95 207 138 / 12%);
+}
+
+.cutout-subtree {
+  border-left-color: rgb(244 114 182 / 55%);
+}
+
+.cutout-form {
+  border-color: rgb(244 114 182 / 30%);
+}
+
+.ref-pick-btn.active {
+  color: #1c1205;
+  border-color: #f59e0b;
+  background: #f59e0b;
+}
+
+.svg-cutout-ref-edge {
+  stroke: #f59e0b;
+  stroke-linecap: round;
+}
+
+.svg-cutout-shape {
+  fill: rgb(244 114 182 / 32%);
+  stroke: #f472b6;
+  stroke-linejoin: round;
+}
+
+.preview-cutout-ref {
+  color: #fbbf24;
+}
+
+.cutout-ref-badge {
+  color: #fcd34d;
+  border-color: rgb(245 158 11 / 45%);
+  background: rgb(245 158 11 / 12%);
 }
 
 .svg-hole.kind-dowel {
@@ -1487,6 +1786,17 @@ h2 {
   border-radius: 999px;
 }
 
+.ref-edge-badge {
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-radius: 4px;
+  color: #7dd3fc;
+  background: rgb(56 189 248 / 14%);
+  border: 1px solid rgb(56 189 248 / 40%);
+}
+
 .drilling-status.is-applied {
   color: #86efac;
   background: rgb(95 207 138 / 16%);
@@ -1579,4 +1889,74 @@ h2 {
   margin: 4px 0 0;
   font-size: 12px;
   color: #8993a2;
+}
+
+/* --- LayOut drawings section ------------------------------------------ */
+
+.current-header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.drawings-section {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid rgb(141 185 245 / 20%);
+}
+
+.drawing-card {
+  min-height: 62px;
+  padding: 12px 16px;
+}
+
+.drawing-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.drawing-title {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-format-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  color: #8db9f5;
+  font-size: 11px;
+  font-weight: 700;
+  border: 1px solid rgb(141 185 245 / 40%);
+  border-radius: 5px;
+  background: rgb(141 185 245 / 12%);
+}
+
+.drawing-meta {
+  display: block;
+  overflow: hidden;
+  color: #9da8b7;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.drawing-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.drawing-download-link {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
 }

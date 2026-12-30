@@ -23,6 +23,12 @@ module SketchupLink
     EDGE_NUMBERS = [W1, W2, H1, H2].freeze
     FLAT_NUMBERS = [TOP, BOTTOM].freeze
     ALL_NUMBERS = (EDGE_NUMBERS + FLAT_NUMBERS).freeze
+    DEFAULT_BASE_NUMBERS = [W1, H1, BOTTOM].freeze
+    OPPOSITE_FACES = {
+      W1 => W2, W2 => W1,
+      H1 => H2, H2 => H1,
+      TOP => BOTTOM, BOTTOM => TOP
+    }.freeze
 
     DEFINITIONS = {
       W1 => { number: W1, code: 'Ш1', label: 'Торец Ш1 (-Y)', kind: 'edge', normal: [0, -1, 0] }.freeze,
@@ -37,6 +43,28 @@ module SketchupLink
       DEFINITIONS.fetch(face_number.to_i) do
         raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
       end
+    end
+
+    def self.opposite_face(face_number)
+      OPPOSITE_FACES.fetch(face_number.to_i) do
+        raise ArgumentError, "Invalid panel face number: #{face_number.inspect}. Expected 1..6."
+      end
+    end
+
+    def self.adjacent_faces(face_number)
+      num = face_number.to_i
+      definition(num)
+      case num
+      when TOP, BOTTOM then [W1, W2, H1, H2]
+      when W1, W2 then [H1, H2, TOP, BOTTOM]
+      when H1, H2 then [W1, W2, TOP, BOTTOM]
+      end
+    end
+
+    def self.adjacent?(face_number, candidate_base_face)
+      adjacent_faces(face_number).include?(candidate_base_face.to_i)
+    rescue ArgumentError
+      false
     end
 
     def self.edge_number?(face_number)
@@ -60,8 +88,9 @@ module SketchupLink
     end
 
     attr_reader :panel, :number, :code, :label, :kind, :normal, :edge_mm
+    attr_accessor :is_base
 
-    def initialize(panel:, number:, edge_mm: nil)
+    def initialize(panel:, number:, edge_mm: nil, is_base: nil)
       info = self.class.definition(number)
       @panel = panel
       @number = info[:number]
@@ -70,6 +99,7 @@ module SketchupLink
       @kind = info[:kind]
       @normal = info[:normal]
       self.edge_mm = edge_mm
+      @is_base = is_base.nil? ? DEFAULT_BASE_NUMBERS.include?(@number) : !!is_base
     end
 
     def edge?
@@ -98,26 +128,65 @@ module SketchupLink
       Geom::Vector3d.new(*@normal)
     end
 
-    # Unit vectors [u_vec, v_vec] spanning the 2D coordinate system of this face.
+    # Unit vectors [u_vec, v_vec] spanning the 2D coordinate system of this face,
+    # oriented away from the panel's active base faces.
     def axes_3d
+      u_sign = @panel.base_face_for_width == H2 ? -1 : 1
+      v_sign = @panel.base_face_for_height == W2 ? -1 : 1
+      t_sign = @panel.base_face_for_thickness == TOP ? -1 : 1
       case @number
-      when W1, W2 then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 0, 1)]
-      when H1, H2 then [Geom::Vector3d.new(0, 1, 0), Geom::Vector3d.new(0, 0, 1)]
-      when TOP, BOTTOM then [Geom::Vector3d.new(1, 0, 0), Geom::Vector3d.new(0, 1, 0)]
+      when W1, W2 then [Geom::Vector3d.new(u_sign, 0, 0), Geom::Vector3d.new(0, 0, t_sign)]
+      when H1, H2 then [Geom::Vector3d.new(0, v_sign, 0), Geom::Vector3d.new(0, 0, t_sign)]
+      when TOP, BOTTOM then [Geom::Vector3d.new(u_sign, 0, 0), Geom::Vector3d.new(0, v_sign, 0)]
       end
     end
 
-    # Maps 2D local coordinates (u_mm, v_mm) on this face to a 3D Point3d in panel
+    # Returns [u_base_face_number, v_base_face_number] — the panel's active base faces
+    # where U = 0 and V = 0 on this face.
+    def axis_base_faces
+      case @number
+      when W1, W2 then [@panel.base_face_for_width, @panel.base_face_for_thickness]
+      when H1, H2 then [@panel.base_face_for_height, @panel.base_face_for_thickness]
+      when TOP, BOTTOM then [@panel.base_face_for_width, @panel.base_face_for_height]
+      end
+    end
+
+    # Maps 2D base-relative coordinates (u_mm, v_mm) on this face to a 3D Point3d in panel
     # local coordinates, optionally offset outward along the face normal by outward_offset_mm.
     def point_3d(u_mm, v_mm, outward_offset_mm = 0.0)
       off = outward_offset_mm.to_f
+      w = @panel.width_mm.to_f
+      h = @panel.height_mm.to_f
+      t = @panel.thickness_mm.to_f
+      flip_w = @panel.base_face_for_width == H2
+      flip_h = @panel.base_face_for_height == W2
+      flip_t = @panel.base_face_for_thickness == TOP
+
       case @number
-      when W1 then Geom::Point3d.new(u_mm.mm, (-off).mm, v_mm.mm)
-      when W2 then Geom::Point3d.new(u_mm.mm, (@panel.height_mm + off).mm, v_mm.mm)
-      when H1 then Geom::Point3d.new((-off).mm, u_mm.mm, v_mm.mm)
-      when H2 then Geom::Point3d.new((@panel.width_mm + off).mm, u_mm.mm, v_mm.mm)
-      when TOP then Geom::Point3d.new(u_mm.mm, v_mm.mm, (@panel.thickness_mm + off).mm)
-      when BOTTOM then Geom::Point3d.new(u_mm.mm, v_mm.mm, (-off).mm)
+      when W1
+        x = flip_w ? (w - u_mm.to_f) : u_mm.to_f
+        z = flip_t ? (t - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new(x.mm, (-off).mm, z.mm)
+      when W2
+        x = flip_w ? (w - u_mm.to_f) : u_mm.to_f
+        z = flip_t ? (t - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new(x.mm, (h + off).mm, z.mm)
+      when H1
+        y = flip_h ? (h - u_mm.to_f) : u_mm.to_f
+        z = flip_t ? (t - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new((-off).mm, y.mm, z.mm)
+      when H2
+        y = flip_h ? (h - u_mm.to_f) : u_mm.to_f
+        z = flip_t ? (t - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new((w + off).mm, y.mm, z.mm)
+      when TOP
+        x = flip_w ? (w - u_mm.to_f) : u_mm.to_f
+        y = flip_h ? (h - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new(x.mm, y.mm, (t + off).mm)
+      when BOTTOM
+        x = flip_w ? (w - u_mm.to_f) : u_mm.to_f
+        y = flip_h ? (h - v_mm.to_f) : v_mm.to_f
+        Geom::Point3d.new(x.mm, y.mm, (-off).mm)
       end
     end
 
@@ -127,7 +196,8 @@ module SketchupLink
         code: @code,
         label: @label,
         kind: @kind,
-        edge_mm: @edge_mm
+        edge_mm: @edge_mm,
+        is_base: @is_base
       }
     end
   end

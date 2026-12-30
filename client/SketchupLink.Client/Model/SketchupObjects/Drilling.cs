@@ -29,4 +29,6 @@ public sealed record Drilling(
     [property: JsonPropertyName("applied")] bool Applied,
     [property: JsonPropertyName("position")] int Position,
     [property: JsonPropertyName("line")] DrillingLine Line,
-    [property: JsonPropertyName("holes")] IReadOnlyList<DrillingHole> Holes);
+    [property: JsonPropertyName("holes")] IReadOnlyList<DrillingHole> Holes,
+    [property: JsonPropertyName("reference_edge")] int? ReferenceEdge = null,
+    [property: JsonPropertyName("edge_offset_mm")] double? EdgeOffsetMm = null);

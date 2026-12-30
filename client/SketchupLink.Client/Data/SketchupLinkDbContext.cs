@@ -17,6 +17,9 @@ public sealed class SketchupLinkDbContext(DbContextOptions<SketchupLinkDbContext
     public DbSet<PanelContainerEntity> PanelContainers => Set<PanelContainerEntity>();
     public DbSet<PanelEntity> Panels => Set<PanelEntity>();
     public DbSet<DrillingEntity> Drillings => Set<DrillingEntity>();
+    public DbSet<CutoutEntity> Cutouts => Set<CutoutEntity>();
+    public DbSet<LayoutDrawingEntity> LayoutDrawings => Set<LayoutDrawingEntity>();
+    public DbSet<LayoutDrawingContentEntity> LayoutDrawingContents => Set<LayoutDrawingContentEntity>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -77,6 +80,50 @@ public sealed class SketchupLinkDbContext(DbContextOptions<SketchupLinkDbContext
             drilling.HasOne(item => item.Panel)
                 .WithMany()
                 .HasForeignKey(item => item.PanelId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<CutoutEntity>(cutout =>
+        {
+            cutout.ToTable("cutouts");
+            cutout.HasKey(item => item.Id);
+            cutout.Property(item => item.Id).HasMaxLength(IdMaxLength);
+            cutout.Property(item => item.PanelId).HasMaxLength(IdMaxLength);
+            cutout.Property(item => item.Name).HasMaxLength(NameMaxLength);
+            cutout.Property(item => item.Preset).HasMaxLength(64);
+            cutout.Property(item => item.ShapesJson).HasColumnType("jsonb");
+            cutout.HasIndex(item => new { item.PanelId, item.Position });
+            // Stored separately from PanelEntity; deleting a panel cascades to its cutouts.
+            cutout.HasOne(item => item.Panel)
+                .WithMany()
+                .HasForeignKey(item => item.PanelId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<LayoutDrawingEntity>(drawing =>
+        {
+            drawing.ToTable("layout_drawings");
+            drawing.HasKey(item => item.Id);
+            drawing.Property(item => item.Id).HasMaxLength(IdMaxLength);
+            drawing.Property(item => item.ProjectId).HasMaxLength(IdMaxLength);
+            drawing.Property(item => item.Name).HasMaxLength(NameMaxLength);
+            drawing.Property(item => item.FileName).HasMaxLength(260);
+            drawing.Property(item => item.PageFormat).HasMaxLength(32);
+            drawing.HasIndex(item => new { item.ProjectId, item.CreatedAt });
+            drawing.HasOne(item => item.Project)
+                .WithMany()
+                .HasForeignKey(item => item.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<LayoutDrawingContentEntity>(content =>
+        {
+            content.ToTable("layout_drawing_contents");
+            content.HasKey(item => item.LayoutDrawingId);
+            content.Property(item => item.LayoutDrawingId).HasMaxLength(IdMaxLength);
+            content.HasOne(item => item.LayoutDrawing)
+                .WithOne(drawing => drawing.BinaryContent)
+                .HasForeignKey<LayoutDrawingContentEntity>(item => item.LayoutDrawingId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }

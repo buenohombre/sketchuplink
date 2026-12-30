@@ -43,11 +43,21 @@ module SketchupLink
 
       def payload_for(model)
         selected = selected_object(model)
-        if selected.is_a?(Hash) && selected[:hole_id]
+        if selected.is_a?(Hash) && selected[:face_id]
+          owner = selected[:panel]
+          { object_id: selected[:face_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
+        elsif selected.is_a?(Hash) && selected[:hole_id]
           drilling = selected[:drilling]
           owner = drilling&.panel
           { object_id: selected[:hole_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
+        elsif selected.is_a?(Hash) && selected[:shape_id]
+          cutout = selected[:cutout]
+          owner = cutout&.panel
+          { object_id: selected[:shape_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
         elsif selected.is_a?(Drilling)
+          owner = selected.panel
+          { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
+        elsif selected.is_a?(Cutout)
           owner = selected.panel
           { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
         elsif selected
@@ -71,12 +81,28 @@ module SketchupLink
 
         active_path = model.respond_to?(:active_path) ? model.active_path : nil
         if active_path
+          active_owner = nil
           active_path.reverse_each do |entity|
             next unless entity.is_a?(Sketchup::Group) && entity.valid?
 
             resolved = resolve_entity(entity, registry)
-            return resolved if resolved
+            if resolved
+              active_owner = resolved
+              break
+            end
           end
+
+          if active_owner.is_a?(Panel)
+            su_faces = selection.grep(Sketchup::Face).select(&:valid?)
+            unless su_faces.empty?
+              face_numbers = su_faces.map { |f| active_owner.face_number_for_entity(f) }.compact.uniq
+              if face_numbers.length == 1
+                return { face_id: "#{active_owner.id}:face:#{face_numbers.first}", panel: active_owner }
+              end
+            end
+          end
+
+          return active_owner if active_owner
         end
 
         nil
@@ -91,6 +117,16 @@ module SketchupLink
         elsif drilling_id
           drilling = registry.find_drilling(drilling_id)
           return drilling if drilling
+        end
+
+        shape_id = entity.get_attribute(DICT_NAME, 'shape_id')
+        cutout_id = entity.get_attribute(DICT_NAME, 'cutout_id')
+        if shape_id && cutout_id
+          cutout = registry.find_cutout(cutout_id)
+          return { shape_id: shape_id, cutout: cutout } if cutout
+        elsif cutout_id
+          cutout = registry.find_cutout(cutout_id)
+          return cutout if cutout
         end
 
         id = entity.get_attribute(DICT_NAME, 'id')

@@ -43,6 +43,16 @@ module SketchupLink
           drillings_by_panel[drilling.panel_id] << drilling
         end
 
+        raw_cutouts = project['cutouts'] || []
+        raise ArgumentError, 'project.cutouts must be a JSON array.' unless raw_cutouts.is_a?(Array)
+
+        cutouts_by_panel = Hash.new { |hash, key| hash[key] = [] }
+        raw_cutouts.each do |item|
+          cutout = Cutout.from_hash(item)
+          validate_id!(cutout.id, 'cutout id')
+          cutouts_by_panel[cutout.panel_id] << cutout
+        end
+
         model = Sketchup.active_model
         SketchupLink.observe_selection(model)
         registry = SketchupLink.object_registry
@@ -58,7 +68,7 @@ module SketchupLink
             registry.delete(id, notify: false, start_operation: false) if registry.find(id)
           end
           containers.each do |data|
-            created << create_container(model, registry, data, nil, project['id'], drillings_by_panel)
+            created << create_container(model, registry, data, nil, project['id'], drillings_by_panel, cutouts_by_panel)
           end
           model.commit_operation
         rescue StandardError
@@ -76,7 +86,7 @@ module SketchupLink
 
       private
 
-      def create_container(model, registry, data, parent, project_id, drillings_by_panel)
+      def create_container(model, registry, data, parent, project_id, drillings_by_panel, cutouts_by_panel)
         container = PanelContainer.new(
           id: data['id'],
           name: data['name'],
@@ -104,6 +114,8 @@ module SketchupLink
           )
           panel_drillings = drillings_by_panel[panel.id]
           registry.set_panel_drillings(panel.id, panel_drillings, model) unless panel_drillings.empty?
+          panel_cutouts = cutouts_by_panel[panel.id]
+          registry.set_panel_cutouts(panel.id, panel_cutouts, model) unless panel_cutouts.empty?
           panel_transformation = Geom::Transformation.new(item['transformation']) if item['transformation']
           panel.sync_geometry(false, transformation: panel_transformation)
           registry.add(panel)
@@ -111,7 +123,7 @@ module SketchupLink
         end
 
         data.fetch('containers', []).each do |child|
-          create_container(model, registry, child, container, project_id, drillings_by_panel)
+          create_container(model, registry, child, container, project_id, drillings_by_panel, cutouts_by_panel)
         end
 
         container

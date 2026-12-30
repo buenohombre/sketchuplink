@@ -47,7 +47,9 @@ public static class DrillingPatternGenerator
         int FaceNumber,
         string Preset,
         DrillingLine Line,
-        IReadOnlyList<DrillingHole> Holes);
+        IReadOnlyList<DrillingHole> Holes,
+        int? ReferenceEdge = null,
+        double? EdgeOffsetMm = null);
 
     public static IReadOnlyList<GeneratedDrilling> Generate(PanelResponse panel, CreateDrillingRequest request)
     {
@@ -75,22 +77,42 @@ public static class DrillingPatternGenerator
         var results = new List<GeneratedDrilling> { primary };
 
         // Convenience for Hettich Rastex 15 cam on a flat face (5/6):
-        // optionally create the companion Ø8x34 edge entry drilling on the reference edge (1..4).
+        // optionally create the companion Ø8x34 edge entry drilling on the nearest edge (1..4).
         if (preset == "rastex15_cam" && request.CreatePairedEdgeDrilling == true)
         {
-            var refEdge = request.ReferenceEdge ?? PanelFaces.W1;
+            var baseW = PanelFaces.GetBaseFaceForWidth(panel.Faces);
+            var baseH = PanelFaces.GetBaseFaceForHeight(panel.Faces);
+            var refEdge = request.ReferenceEdge ?? baseH;
             if (!PanelFaces.IsEdge(refEdge))
             {
                 throw new ArgumentException("reference_edge must be 1..4 when creating a paired edge drilling.");
             }
 
+            var rawOffset = request.EdgeOffsetMm ?? Rastex15CamEdgeOffsetMm;
+            int pairedEdge;
+            double pairedDepth;
+            if (refEdge is PanelFaces.W1 or PanelFaces.W2)
+            {
+                var vFromBase = refEdge == baseH ? rawOffset : panel.HeightMm - rawOffset;
+                pairedEdge = vFromBase <= panel.HeightMm / 2.0 ? baseH : PanelFaces.GetOppositeFace(baseH);
+                pairedDepth = Math.Min(vFromBase, panel.HeightMm - vFromBase);
+            }
+            else
+            {
+                var uFromBase = refEdge == baseW ? rawOffset : panel.WidthMm - rawOffset;
+                pairedEdge = uFromBase <= panel.WidthMm / 2.0 ? baseW : PanelFaces.GetOppositeFace(baseW);
+                pairedDepth = Math.Min(uFromBase, panel.WidthMm - uFromBase);
+            }
+
             var edgeRequest = request with
             {
                 Name = string.IsNullOrWhiteSpace(request.Name) ? null : $"{request.Name.Trim()} (торец)",
-                FaceNumber = refEdge,
+                FaceNumber = pairedEdge,
                 Preset = "rastex15_edge",
+                ReferenceEdge = null,
+                EdgeOffsetMm = null,
                 DiameterMm = request.PairedEdgeDiameterMm ?? Rastex15EdgeBoreDiameterMm,
-                DepthMm = request.EdgeOffsetMm ?? Rastex15EdgeBoreDepthMm,
+                DepthMm = pairedDepth > 1.0 ? Round(pairedDepth) : Rastex15EdgeBoreDepthMm,
                 CreatePairedEdgeDrilling = false
             };
             results.Add(BuildFromPreset(panel, edgeRequest, "rastex15_edge"));
@@ -169,11 +191,15 @@ public static class DrillingPatternGenerator
 
         var line = request.Line ?? InferLineFromHoles(holes);
         Validate(panel.WidthMm, panel.HeightMm, panel.ThicknessMm, request.FaceNumber, line, holes);
+
+        var (referenceEdge, edgeOffsetMm) = PanelFaces.NormalizeFlatDrillingBaseReference(
+            panel.Faces, request.FaceNumber, line);
+
         var face = PanelFaces.Get(request.FaceNumber);
         var name = string.IsNullOrWhiteSpace(request.Name)
             ? $"Присадка — грань {face.Number} ({face.Code})"
             : request.Name.Trim();
-        return new GeneratedDrilling(name, request.FaceNumber, preset, line, NormalizeHoles(holes));
+        return new GeneratedDrilling(name, request.FaceNumber, preset, line, NormalizeHoles(holes), referenceEdge, edgeOffsetMm);
     }
 
     private static GeneratedDrilling BuildFromPreset(
@@ -200,6 +226,8 @@ public static class DrillingPatternGenerator
         double spanLength;
         DrillingLine line;
         Func<double, (double U, double V)> pointAt;
+        int? referenceEdge = null;
+        double? edgeOffsetMm = null;
 
         if (isEdgeFace)
         {
@@ -210,7 +238,9 @@ public static class DrillingPatternGenerator
         }
         else
         {
-            var refEdge = request.ReferenceEdge ?? PanelFaces.W1;
+            var baseW = PanelFaces.GetBaseFaceForWidth(panel.Faces);
+            var baseH = PanelFaces.GetBaseFaceForHeight(panel.Faces);
+            var refEdge = request.ReferenceEdge ?? baseH;
             if (!PanelFaces.IsEdge(refEdge))
             {
                 throw new ArgumentException("reference_edge must be 1 (Ш1), 2 (Ш2), 3 (В1) or 4 (В2).");
@@ -224,32 +254,25 @@ public static class DrillingPatternGenerator
             };
             var edgeOffset = PositiveOrDefault(request.EdgeOffsetMm, defaultEdgeOffset, "edge_offset_mm");
 
-            switch (refEdge)
+            if (refEdge == baseH || refEdge == PanelFaces.GetOppositeFace(baseH))
             {
-                case PanelFaces.W1: // parallel to face 1 (Ш1, -Y), at y = edgeOffset, u = 0..W
-                    spanLength = panel.WidthMm;
-                    line = new DrillingLine(0, Round(edgeOffset), Round(panel.WidthMm), Round(edgeOffset));
-                    pointAt = s => (Round(s), Round(edgeOffset));
-                    break;
-                case PanelFaces.W2: // parallel to face 2 (Ш2, +Y), at y = H - edgeOffset, u = 0..W
-                    spanLength = panel.WidthMm;
-                    var yW2 = panel.HeightMm - edgeOffset;
-                    line = new DrillingLine(0, Round(yW2), Round(panel.WidthMm), Round(yW2));
-                    pointAt = s => (Round(s), Round(yW2));
-                    break;
-                case PanelFaces.H1: // parallel to face 3 (В1, -X), at x = edgeOffset, v = 0..H
-                    spanLength = panel.HeightMm;
-                    line = new DrillingLine(Round(edgeOffset), 0, Round(edgeOffset), Round(panel.HeightMm));
-                    pointAt = s => (Round(edgeOffset), Round(s));
-                    break;
-                case PanelFaces.H2: // parallel to face 4 (В2, +X), at x = W - edgeOffset, v = 0..H
-                    spanLength = panel.HeightMm;
-                    var xH2 = panel.WidthMm - edgeOffset;
-                    line = new DrillingLine(Round(xH2), 0, Round(xH2), Round(panel.HeightMm));
-                    pointAt = s => (Round(xH2), Round(s));
-                    break;
-                default:
-                    throw new ArgumentException($"Invalid reference_edge: {refEdge}.");
+                var vFromBase = refEdge == baseH ? edgeOffset : panel.HeightMm - edgeOffset;
+                var v = Round(vFromBase);
+                spanLength = panel.WidthMm;
+                line = new DrillingLine(0, v, Round(panel.WidthMm), v);
+                pointAt = s => (Round(s), v);
+                referenceEdge = baseH;
+                edgeOffsetMm = v;
+            }
+            else
+            {
+                var uFromBase = refEdge == baseW ? edgeOffset : panel.WidthMm - edgeOffset;
+                var u = Round(uFromBase);
+                spanLength = panel.HeightMm;
+                line = new DrillingLine(u, 0, u, Round(panel.HeightMm));
+                pointAt = s => (u, Round(s));
+                referenceEdge = baseW;
+                edgeOffsetMm = u;
             }
         }
 
@@ -267,6 +290,9 @@ public static class DrillingPatternGenerator
             var ux = dx / spanLength;
             var uy = dy / spanLength;
             pointAt = s => (Round(line.StartUMm + ux * s), Round(line.StartVMm + uy * s));
+
+            (referenceEdge, edgeOffsetMm) = PanelFaces.NormalizeFlatDrillingBaseReference(
+                panel.Faces, faceNumber, line);
         }
 
         var holes = BuildPresetHoles(
@@ -287,10 +313,10 @@ public static class DrillingPatternGenerator
 
         Validate(panel.WidthMm, panel.HeightMm, panel.ThicknessMm, faceNumber, line, holes);
         var name = string.IsNullOrWhiteSpace(request.Name)
-            ? DefaultName(preset, faceNumber, request.ReferenceEdge)
+            ? DefaultName(preset, faceNumber, referenceEdge)
             : request.Name.Trim();
 
-        return new GeneratedDrilling(name, faceNumber, preset, line, holes);
+        return new GeneratedDrilling(name, faceNumber, preset, line, holes, referenceEdge, edgeOffsetMm);
     }
 
     private static List<DrillingHole> BuildPresetHoles(

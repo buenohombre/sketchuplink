@@ -116,6 +116,42 @@ public interface IProjectService
         string drillingId,
         CancellationToken cancellationToken);
 
+    /// <summary>Lists all Cutouts of a project, optionally filtered by panelId.</summary>
+    IReadOnlyList<CutoutResponse> GetCutouts(string projectId, string? panelId = null);
+
+    /// <summary>Creates a Cutout record for a panel and syncs cutout markup (and 3D cuts if ApplyImmediately) to SketchUp.</summary>
+    Task<CreateCutoutResult> CreateCutoutAsync(
+        string projectId,
+        CreateCutoutRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Updates a Cutout record and syncs the panel in SketchUp.</summary>
+    Task<ProjectResponse> UpdateCutoutAsync(
+        string projectId,
+        string cutoutId,
+        UpdateCutoutRequest request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Applies (through-cuts 3D geometry) or unapplies (reverts to markup) a single Cutout on its panel.</summary>
+    Task<ProjectResponse> ApplyCutoutAsync(
+        string projectId,
+        string cutoutId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Applies or unapplies all Cutouts belonging to a panel.</summary>
+    Task<ProjectResponse> ApplyPanelCutoutsAsync(
+        string projectId,
+        string panelId,
+        bool applied,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a Cutout record and updates the panel in SketchUp.</summary>
+    Task<ProjectResponse> DeleteCutoutAsync(
+        string projectId,
+        string cutoutId,
+        CancellationToken cancellationToken);
+
     /// <summary>Deep-copies a PanelContainer of the project in SketchUp (template) and saves the copy.</summary>
     Task<SavePanelContainerResult> CopyPanelContainerAsync(
         string projectId,
@@ -130,5 +166,37 @@ public interface IProjectService
     Task<SetObjectVisibilityResult> SetVisibilityInSketchupAsync(
         string id,
         bool? visible,
+        CancellationToken cancellationToken);
+
+    /// <summary>Lists saved LayOut (.layout) drawings stored in PostgreSQL for a project.</summary>
+    Task<LayoutDrawingListResponse> GetLayoutDrawingsAsync(
+        string projectId,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Generates a LayOut (.layout) furniture technical drawing via SketchUp's LayOut API,
+    /// stores the resulting binary in PostgreSQL, and optionally opens it in LayOut.
+    /// </summary>
+    Task<GenerateLayoutDrawingResult> GenerateLayoutDrawingAsync(
+        string projectId,
+        GenerateLayoutDrawingRequest? request,
+        CancellationToken cancellationToken);
+
+    /// <summary>Loads the binary .layout file stored in PostgreSQL for download.</summary>
+    Task<LayoutDrawingBinary> GetLayoutDrawingBinaryAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Extracts a PostgreSQL-stored .layout drawing to disk and opens it in SketchUp LayOut.</summary>
+    Task<OpenLayoutDrawingResult> OpenLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Deletes a saved LayOut drawing from PostgreSQL.</summary>
+    Task<bool> DeleteLayoutDrawingAsync(
+        string projectId,
+        string drawingId,
         CancellationToken cancellationToken);
 }

@@ -86,6 +86,12 @@ public interface ISketchupBridgeClient
         IReadOnlyList<Drilling> drillings,
         CancellationToken cancellationToken);
 
+    /// <summary>Synchronizes all Cutouts of a panel into SketchUp and rebuilds its cutout markup and 3D through-cuts.</summary>
+    Task SyncPanelCutoutsAsync(
+        string panelId,
+        IReadOnlyList<Cutout> cutouts,
+        CancellationToken cancellationToken);
+
     /// <summary>Deletes a PanelContainer (with its content) or a panel from SketchUp.</summary>
     Task<DeleteResult> DeleteObjectAsync(string id, CancellationToken cancellationToken);
 
@@ -94,4 +100,10 @@ public interface ISketchupBridgeClient
 
     /// <summary>Hides or shows a PanelContainer or a panel in SketchUp. Returns the resulting visibility.</summary>
     Task<bool> SetObjectVisibilityAsync(string id, bool? visible, CancellationToken cancellationToken);
+
+    /// <summary>Generates a native .layout technical drawing via SketchUp's LayOut Ruby API.</summary>
+    Task<Commands.ExportLayoutDrawingBridgeResult> ExportLayoutDrawingAsync(
+        LayoutDrawingSpec spec,
+        string? outputPath,
+        CancellationToken cancellationToken);
 }
