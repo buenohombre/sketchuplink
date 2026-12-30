@@ -44,6 +44,7 @@ public sealed class LoadProjectCommand(ProjectResponse project)
             container.Transformation,
             container.Panels.Select(panel => new PanelPayload(
                 panel.Id,
+                panel.Name,
                 panel.WidthMm,
                 panel.HeightMm,
                 panel.ThicknessMm,
@@ -101,6 +102,7 @@ public sealed class LoadProjectCommand(ProjectResponse project)
 
     private sealed record PanelPayload(
         [property: JsonPropertyName("id")] string Id,
+        [property: JsonPropertyName("name")] string Name,
         [property: JsonPropertyName("width_mm")] double WidthMm,
         [property: JsonPropertyName("height_mm")] double HeightMm,
         [property: JsonPropertyName("thickness_mm")] double ThicknessMm,

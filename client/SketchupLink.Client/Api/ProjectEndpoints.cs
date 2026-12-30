@@ -97,6 +97,20 @@ public static class ProjectEndpoints
         .ProducesProblem(StatusCodes.Status404NotFound)
         .ProducesProblem(StatusCodes.Status503ServiceUnavailable);
 
+        projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/save-properties", async Task<Ok<ProjectResponse>> (
+            string id,
+            string containerId,
+            string panelId,
+            ChangePanelPropertiesRequest request,
+            IProjectService service,
+            CancellationToken cancellationToken) =>
+            TypedResults.Ok(await service.ChangePanelPropertiesAsync(id, containerId, panelId, request.Name, cancellationToken)))
+        .WithName("ChangePanelProperties")
+        .WithSummary("Change the properties of a panel")
+        .WithDescription("Updates the name of the panel in PostgreSQL and, if loaded, in the active SketchUp model.")
+        .ProducesProblem(StatusCodes.Status400BadRequest)
+        .ProducesProblem(StatusCodes.Status404NotFound);
+
         projects.MapPost("/{id}/panel-containers/{containerId}/panels/{panelId}/faces", async Task<Ok<ProjectResponse>> (
             string id,
             string containerId,

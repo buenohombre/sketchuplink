@@ -19,8 +19,8 @@ const newProjectName = ref('')
 const addingContainer = ref(false)
 const newContainerName = ref('')
 const newContainerInput = ref(null)
-// Size of the next panel for every PanelContainer, in millimetres.
-const DEFAULT_PANEL_SIZE = { width_mm: 600, height_mm: 400, thickness_mm: 18 }
+// Size and optional name of the next panel for every PanelContainer, in millimetres.
+const DEFAULT_PANEL_SIZE = { name: '', width_mm: 600, height_mm: 400, thickness_mm: 18 }
 const panelSizes = reactive({})
 const panelSize = (containerId) => (panelSizes[containerId] ??= { ...DEFAULT_PANEL_SIZE })
 const isValidSize = (size) =>
@@ -154,6 +154,7 @@ async function selectProject(id) {
   closeAddContainerForm()
   closeChildForm()
   closeRenameForm()
+  closePanelRename()
   if (id) {
     await run('select', loadSelectedProject)
   }
@@ -261,15 +262,20 @@ function addContainer(parent = null) {
 
 function addPanel(container) {
   const size = panelSize(container.id)
+  const name = size.name?.trim() || null
   return run(`add-panel:${container.id}`, async () => {
     const result = await postJson(`${containerUrl(container)}/panels`, {
       width_mm: Number(size.width_mm),
       height_mm: Number(size.height_mm),
       thickness_mm: Number(size.thickness_mm),
+      name,
     })
     selectedProject.value = result.project
     expanded[container.id] = true
-    notice.value = `В контейнер «${result.panel_container.name}» добавлена панель ` +
+    size.name = ''
+    const added = result.panel_container.panels.at(-1)
+    const label = added?.name ? ` «${added.name}»` : ''
+    notice.value = `В контейнер «${result.panel_container.name}» добавлена панель${label} ` +
       `${size.width_mm}×${size.height_mm}×${size.thickness_mm} мм`
     await loadProjects()
   })
@@ -331,6 +337,9 @@ const childName = ref('')
 // The container whose rename form is open.
 const renameFormFor = ref('')
 const renameName = ref('')
+// The panel whose inline rename form is open.
+const renamingPanelId = ref('')
+const panelRenameDraft = ref('')
 
 function toggleContainers() {
   containersCollapsed.value = !containersCollapsed.value
@@ -340,6 +349,7 @@ function toggleContainers() {
 async function openAddContainerForm() {
   closeChildForm()
   closeRenameForm()
+  closePanelRename()
   newContainerName.value = ''
   addingContainer.value = true
   await nextTick()
@@ -362,6 +372,7 @@ const cutoutsForPanel = (panelId) =>
 function openChildForm(id) {
   closeAddContainerForm()
   closeRenameForm()
+  closePanelRename()
   childFormFor.value = childFormFor.value === id ? '' : id
   childName.value = ''
 }
@@ -372,6 +383,7 @@ function closeChildForm() {
 function openRenameForm(container) {
   closeAddContainerForm()
   closeChildForm()
+  closePanelRename()
   if (renameFormFor.value === container.id) {
     closeRenameForm()
     return
@@ -382,6 +394,44 @@ function openRenameForm(container) {
 function closeRenameForm() {
   renameFormFor.value = ''
   renameName.value = ''
+}
+async function openPanelRename(panel) {
+  closeAddContainerForm()
+  closeChildForm()
+  closeRenameForm()
+  if (renamingPanelId.value === panel.id) {
+    closePanelRename()
+    return
+  }
+  renamingPanelId.value = panel.id
+  panelRenameDraft.value = panel.name ?? ''
+  await nextTick()
+  const input = document.querySelector('[data-panel-rename-input]')
+  input?.focus()
+  input?.select()
+}
+function closePanelRename() {
+  renamingPanelId.value = ''
+  panelRenameDraft.value = ''
+}
+
+function renamePanel(container, panel) {
+  const name = panelRenameDraft.value.trim()
+  if (!name) return
+  if (name === panel.name) {
+    closePanelRename()
+    return
+  }
+
+  return runPanelAction(panel.id, async () => {
+    const project = await postJson(
+      `${containerUrl(container)}/panels/${encodeURIComponent(panel.id)}/save-properties`,
+      { name },
+    )
+    applyProjectUpdate(project, panel.id, panel.id)
+    closePanelRename()
+    notice.value = `Панель переименована в «${name}»`
+  })
 }
 
 function renameContainer(container) {
@@ -754,6 +804,7 @@ function deleteContainer(container) {
     if (removedIds.has(selectedObjectId.value)) selectedObjectId.value = ''
     if (removedIds.has(childFormFor.value)) closeChildForm()
     if (removedIds.has(renameFormFor.value)) closeRenameForm()
+    if (removedIds.has(renamingPanelId.value)) closePanelRename()
 
     selectedProject.value = project
     notice.value = `Контейнер «${container.name}» удалён`
@@ -930,6 +981,8 @@ provide('containerTree', reactive({
   childName,
   renameFormFor,
   renameName,
+  renamingPanelId,
+  panelRenameDraft,
   panelSize,
   isValidSize,
   edgeThicknessMm,
@@ -942,9 +995,12 @@ provide('containerTree', reactive({
   closeChildForm,
   openRenameForm,
   closeRenameForm,
+  openPanelRename,
+  closePanelRename,
   select: selectInSketchup,
   toggleVisibility: toggleVisibilityInSketchup,
   addPanel,
+  renamePanel,
   addContainer,
   renameContainer,
   deleteContainer,

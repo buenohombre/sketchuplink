@@ -12,6 +12,8 @@ public sealed class PanelEntity
     /// <summary>Order of the panel in the container.</summary>
     public int Position { get; set; }
 
+    public required string Name { get; set; }
+
     public double WidthMm { get; set; }
     public double HeightMm { get; set; }
     public double ThicknessMm { get; set; }

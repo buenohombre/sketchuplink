@@ -321,6 +321,12 @@ namespace SketchupLink.Client.Data.Migrations
                         .HasColumnType("double precision")
                         .HasColumnName("height_mm");
 
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
+
                     b.Property<int>("Position")
                         .HasColumnType("integer")
                         .HasColumnName("position");

@@ -261,6 +261,13 @@ h2 {
   padding: 0 8px;
 }
 
+.text-input.panel-name-input {
+  width: 165px;
+  min-width: 120px;
+  min-height: 32px;
+  padding: 0 8px;
+}
+
 .project-card.selected {
   background: rgb(141 185 245 / 9%);
   box-shadow: inset 3px 0 0 #8db9f5;
@@ -713,6 +720,8 @@ h2 {
 
 .panel-table th.panel-index-col,
 .panel-table td.panel-index,
+.panel-table th.panel-name-col,
+.panel-table td.panel-name-td,
 .panel-table th.panel-size-col,
 .panel-table td.numeric,
 .panel-table th.rotate-cell-col,
@@ -722,6 +731,57 @@ h2 {
 .panel-table th.panel-vis-col,
 .panel-table td.panel-vis-col {
   width: 1%;
+}
+
+.panel-name-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 210px;
+}
+
+.panel-name-text {
+  display: block;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.panel-edit-button {
+  width: 22px;
+  height: 22px;
+  font-size: 12px;
+  opacity: 0.45;
+}
+
+.panel-table tbody tr:hover .panel-edit-button,
+.panel-table tbody tr.current .panel-edit-button,
+.panel-edit-button:focus-visible {
+  opacity: 1;
+}
+
+.panel-rename-form {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.text-input.panel-rename-input {
+  width: 150px;
+  min-width: 100px;
+  min-height: 25px;
+  padding: 0 7px;
+  font-size: 12px;
+}
+
+.button-tiny {
+  min-height: 25px;
+  min-width: 25px;
+  padding: 0 6px;
+  font-size: 12px;
+  line-height: 1;
 }
 
 .panel-table tbody tr {

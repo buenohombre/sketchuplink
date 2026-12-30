@@ -102,6 +102,7 @@ public sealed record PanelContainerResponse(
 /// <summary>A saved panel. Coordinates and <c>Transformation</c> are relative to its PanelContainer.</summary>
 public sealed record PanelResponse(
     string Id,
+    string Name,
     double WidthMm,
     double HeightMm,
     double ThicknessMm,
@@ -128,8 +129,8 @@ public sealed record UnloadProjectResult(string ProjectId, int ContainerCount, i
 /// </summary>
 public sealed record CreatePanelContainerRequest(string? Name, string? ParentId);
 
-/// <summary>Size of a new panel, in millimetres.</summary>
-public sealed record AddPanelRequest(double WidthMm, double HeightMm, double ThicknessMm);
+/// <summary>Size and optional name of a new panel, in millimetres.</summary>
+public sealed record AddPanelRequest(double WidthMm, double HeightMm, double ThicknessMm, string? Name = null);
 
 /// <summary>A deep copy of a PanelContainer; the name is optional ("&lt;name&gt; (копия)" by default).</summary>
 public sealed record CopyPanelContainerRequest(string? Name);
@@ -145,6 +146,8 @@ public sealed record SetObjectVisibilityResult(string Id, bool Visible);
 public sealed record ChangeProjectPropertiesRequest(string Name);
 
 public sealed record ChangePanelContainerPropertiesRequest(string Name);
+
+public sealed record ChangePanelPropertiesRequest(string Name);
 
 /// <summary>Edge banding and/or base datum face updates for a panel's numbered faces (1..6).</summary>
 public sealed record UpdatePanelFacesRequest(

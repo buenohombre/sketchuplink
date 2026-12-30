@@ -266,7 +266,15 @@ const cutoutStats = (panel) => {
 
       <template v-if="expanded">
         <form class="panel-form" @submit.prevent="tree.addPanel(container)">
-          <span class="panel-form-label">Новая панель, мм:</span>
+          <span class="panel-form-label">Новая панель:</span>
+          <input
+            v-model="size.name"
+            class="text-input panel-name-input"
+            type="text"
+            maxlength="200"
+            placeholder="Название (необяз.)"
+            aria-label="Название панели (необязательно)"
+          />
           <label class="size-field">
             <span>Ш</span>
             <input v-model.number="size.width_mm" class="text-input size-input" type="number" min="1" step="any" aria-label="Ширина панели, мм" />
@@ -320,6 +328,7 @@ const cutoutStats = (panel) => {
             <thead>
               <tr>
                 <th scope="col" class="panel-index-col">#</th>
+                <th scope="col" class="panel-name-col">Название</th>
                 <th scope="col" class="panel-size-col">Ш × В × Т, мм</th>
                 <th scope="col" class="edge-cell-col">Кромка</th>
                 <th scope="col" class="rotate-cell-col">Поворот 90°</th>
@@ -338,11 +347,67 @@ const cutoutStats = (panel) => {
                   'panel-updating': !!tree.panelBusy[panel.id],
                 }"
                 tabindex="0"
-                title="Выбрать панель в SketchUp"
+                :title="`Выбрать панель «${panel.name}» в SketchUp`"
                 @click="tree.select(panel.id)"
                 @keydown.enter.prevent="tree.select(panel.id)"
               >
                 <td class="panel-index">{{ index + 1 }}</td>
+                <td class="panel-name-td">
+                  <form
+                    v-if="tree.renamingPanelId === panel.id"
+                    class="panel-rename-form"
+                    @submit.prevent="tree.renamePanel(container, panel)"
+                    @click.stop
+                  >
+                    <input
+                      v-model="tree.panelRenameDraft"
+                      data-panel-rename-input
+                      class="text-input panel-rename-input"
+                      type="text"
+                      maxlength="200"
+                      placeholder="Название панели"
+                      aria-label="Новое название панели"
+                      @keydown.escape.stop="tree.closePanelRename()"
+                    />
+                    <button
+                      class="button button-primary button-tiny"
+                      type="submit"
+                      :disabled="!!tree.busy || !!tree.panelBusy[panel.id] || !tree.panelRenameDraft.trim()"
+                      title="Сохранить название"
+                      aria-label="Сохранить название панели"
+                    >
+                      ✓
+                    </button>
+                    <button
+                      class="button button-secondary button-tiny"
+                      type="button"
+                      title="Отмена"
+                      aria-label="Отменить переименование панели"
+                      @click.stop="tree.closePanelRename()"
+                    >
+                      ×
+                    </button>
+                  </form>
+                  <div v-else class="panel-name-cell">
+                    <span
+                      class="panel-name-text"
+                      :title="panel.name"
+                      @dblclick.stop="tree.openPanelRename(panel)"
+                    >
+                      {{ panel.name }}
+                    </span>
+                    <button
+                      class="icon-button edit-button panel-edit-button"
+                      type="button"
+                      :disabled="!!tree.busy || !!tree.panelBusy[panel.id]"
+                      title="Переименовать панель"
+                      :aria-label="`Переименовать панель ${panel.name}`"
+                      @click.stop="tree.openPanelRename(panel)"
+                    >
+                      ✎
+                    </button>
+                  </div>
+                </td>
                 <td class="numeric">
                   <div class="panel-size-main">{{ tree.formatSize(panel) }}</div>
                   <div
@@ -497,7 +562,7 @@ const cutoutStats = (panel) => {
                     :disabled="!!tree.busy || tree.togglingVisibility === panel.id"
                     :aria-pressed="!!tree.hiddenObjects[panel.id]"
                     :title="tree.hiddenObjects[panel.id] ? 'Показать панель в SketchUp' : 'Скрыть панель в SketchUp'"
-                    :aria-label="`${tree.hiddenObjects[panel.id] ? 'Показать' : 'Скрыть'} панель ${index + 1} в SketchUp`"
+                    :aria-label="`${tree.hiddenObjects[panel.id] ? 'Показать' : 'Скрыть'} панель ${panel.name || index + 1} в SketchUp`"
                     @click.stop="tree.toggleVisibility(panel)"
                   >
                     <svg v-if="tree.hiddenObjects[panel.id]" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -514,7 +579,7 @@ const cutoutStats = (panel) => {
                 </td>
               </tr>
               <tr v-if="tree.panelExpanded[panel.id]" class="drilling-subtree-row">
-                <td colspan="7" class="drilling-subtree-td">
+                <td colspan="8" class="drilling-subtree-td">
                   <PanelCutouts v-if="tree.panelExpanded[panel.id] === 'cutouts'" :container="container" :panel="panel" />
                   <PanelDrillings v-else :container="container" :panel="panel" />
                 </td>

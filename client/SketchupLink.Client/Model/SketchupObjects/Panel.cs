@@ -4,6 +4,9 @@ namespace SketchupLink.Client;
 
 public sealed record Panel : SketchUpObject
 {
+    [JsonPropertyName("name")]
+    public string? Name { get; init; }
+
     [JsonPropertyName("x_mm")]
     public double XMm { get; init; }
 

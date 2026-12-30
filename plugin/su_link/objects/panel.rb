@@ -13,14 +13,36 @@ module SketchupLink
     POSITION_PROPERTIES = %i[x_mm y_mm z_mm].freeze
     SIZE_PROPERTIES = %i[width_mm height_mm thickness_mm].freeze
     FACES_PROPERTY = :faces
+    NAME_PROPERTY = :name
+    MAX_NAME_LENGTH = 200
     ROTATION_AXES = {
       'x' => Geom::Vector3d.new(1, 0, 0),
       'y' => Geom::Vector3d.new(0, 1, 0),
       'z' => Geom::Vector3d.new(0, 0, 1)
     }.freeze
 
-    attr_accessor :width_mm, :height_mm, :thickness_mm
+    attr_accessor :name, :width_mm, :height_mm, :thickness_mm
     attr_reader :faces
+
+    # Generates the next unused default panel name ("Панель 1", "Панель 2", ...)
+    # within the given PanelContainer (or at the model root when container is nil).
+    def self.next_default_name(container = nil)
+      registry = SketchupLink.object_registry
+      siblings = if container
+                   container.panel_ids.map { |panel_id| registry.find(panel_id) }.grep(Panel)
+                 else
+                   registry.ids.map { |object_id| registry.find(object_id) }
+                           .select { |obj| obj.is_a?(Panel) && obj.container_id.nil? }
+                 end
+      used_names = siblings.map { |panel| panel.name.to_s.strip }
+      index = 1
+      loop do
+        candidate = "Панель #{index}"
+        return candidate unless used_names.include?(candidate)
+
+        index += 1
+      end
+    end
 
     # Restores a Ruby object from an existing group without recreating geometry.
     def self.from_entity(group, id:, container_id:)
@@ -29,11 +51,18 @@ module SketchupLink
       thickness_mm = group.get_attribute(DICT_NAME, 'thickness_mm')
       return nil unless width_mm && height_mm && thickness_mm
 
+      raw_name = group.get_attribute(DICT_NAME, 'name')
+      name = raw_name.is_a?(String) && !raw_name.strip.empty? ? raw_name.strip : nil
+      if name.nil? && group.name.is_a?(String) && !group.name.strip.empty? && group.name != 'Panel'
+        name = group.name.strip
+      end
+
       raw_faces = group.get_attribute(DICT_NAME, 'faces')
       parsed_faces = raw_faces.is_a?(String) ? JSON.parse(raw_faces, symbolize_names: true) : nil
 
       panel = new(
         id: id,
+        name: name,
         x_mm: 0,
         y_mm: 0,
         z_mm: 0,
@@ -50,9 +79,10 @@ module SketchupLink
 
     # The PanelContainer (container_id) must be registered before the panel geometry is created.
     def initialize(id:, x_mm:, y_mm:, z_mm:, width_mm:, height_mm:, thickness_mm:,
-                   faces: nil, container_id: nil, create_geometry: true)
+                   name: nil, faces: nil, container_id: nil, create_geometry: true)
       super(id: id, container_id: container_id)
       # Used only until the group exists; afterwards the transformation is the position.
+      @name = normalize_initial_name(name)
       @x_mm = x_mm
       @y_mm = y_mm
       @z_mm = z_mm
@@ -228,6 +258,7 @@ module SketchupLink
 
     def save_attributes(group)
       super
+      group.set_attribute(DICT_NAME, 'name', @name)
       group.set_attribute(DICT_NAME, 'width_mm', @width_mm)
       group.set_attribute(DICT_NAME, 'height_mm', @height_mm)
       group.set_attribute(DICT_NAME, 'thickness_mm', @thickness_mm)
@@ -319,25 +350,32 @@ module SketchupLink
 
     def update_properties(properties)
       properties = HashUtils.symbolize_keys(properties)
-      allowed = POSITION_PROPERTIES + SIZE_PROPERTIES + [FACES_PROPERTY]
+      allowed = POSITION_PROPERTIES + SIZE_PROPERTIES + [FACES_PROPERTY, NAME_PROPERTY]
       unknown = properties.keys - allowed
       raise ArgumentError, "Unsupported properties: #{unknown.join(', ')}." unless unknown.empty?
 
       position = properties.select { |name, _value| POSITION_PROPERTIES.include?(name) }
       size = properties.select { |name, _value| SIZE_PROPERTIES.include?(name) }
       has_faces = properties.key?(FACES_PROPERTY)
+      has_name = properties.key?(NAME_PROPERTY)
+      new_name = validate_name!(properties[NAME_PROPERTY]) if has_name
+
+      previous_name = @name
       previous_size = [@width_mm, @height_mm, @thickness_mm]
       previous_faces = snapshot_faces
+      geometry_changes = !size.empty? || has_faces || !position.empty?
 
       model = Sketchup.active_model
-      EditContext.with_panel_closed(model, self) do
+      work = lambda do
         model.start_operation("Update #{@id}", true)
         begin
+          @name = new_name if has_name
           size.each { |name, value| public_send("#{name}=", value) }
           apply_faces_update!(properties[FACES_PROPERTY]) if has_faces
           validate_edges!
           group = entity(model)
           if group
+            group.name = @name if has_name
             move_to(group, position) unless position.empty?
             build_geometry(group) unless size.empty? && !has_faces
             save_attributes(group)
@@ -348,10 +386,17 @@ module SketchupLink
           model.commit_operation
         rescue StandardError
           model.abort_operation
+          @name = previous_name
           @width_mm, @height_mm, @thickness_mm = previous_size
           restore_faces(previous_faces)
           raise
         end
+      end
+
+      if geometry_changes
+        EditContext.with_panel_closed(model, self, &work)
+      else
+        work.call
       end
     end
 
@@ -387,6 +432,7 @@ module SketchupLink
       x, y, z = position_mm
 
       super.merge(
+        name: @name,
         x_mm: x,
         y_mm: y,
         z_mm: z,
@@ -403,7 +449,7 @@ module SketchupLink
 
     def create_group(model, transformation)
       group = parent_entities(model).add_group
-      group.name = 'Panel'
+      group.name = @name
       build_geometry(group)
       group.transformation = transformation
       save_attributes(group)
@@ -1412,6 +1458,22 @@ module SketchupLink
         su_face.set_attribute(DICT_NAME, 'id', "#{@id}:face:#{matched_num}")
         su_face.set_attribute(DICT_NAME, 'face_number', matched_num)
       end
+    end
+
+    def normalize_initial_name(value)
+      if value.is_a?(String)
+        trimmed = value.strip
+        return trimmed[0, MAX_NAME_LENGTH] unless trimmed.empty?
+      end
+      'Панель'
+    end
+
+    def validate_name!(value)
+      unless value.is_a?(String) && value.strip.length.between?(1, MAX_NAME_LENGTH)
+        raise ArgumentError, "name must contain 1 through #{MAX_NAME_LENGTH} characters."
+      end
+
+      value.strip
     end
 
     def face_plane_spec(face_number)

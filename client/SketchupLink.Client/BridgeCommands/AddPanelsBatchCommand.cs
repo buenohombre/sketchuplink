@@ -43,4 +43,5 @@ public sealed record PanelSpec(
     [property: JsonPropertyName("x_mm")] double x_mm = 0,
     [property: JsonPropertyName("y_mm")] double y_mm = 0,
     [property: JsonPropertyName("z_mm")] double z_mm = 0,
-    [property: JsonPropertyName("container_id")] string? container_id = null);
+    [property: JsonPropertyName("container_id")] string? container_id = null,
+    [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? name = null);

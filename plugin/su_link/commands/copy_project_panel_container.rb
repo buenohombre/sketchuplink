@@ -67,6 +67,7 @@ module SketchupLink
           if child.is_a?(Panel)
             panel = Panel.new(
               id: "panel-#{SecureRandom.hex(8)}",
+              name: child.name,
               x_mm: 0, y_mm: 0, z_mm: 0,
               width_mm: child.width_mm,
               height_mm: child.height_mm,

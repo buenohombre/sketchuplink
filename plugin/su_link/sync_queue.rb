@@ -108,6 +108,7 @@ module SketchupLink
           )
         else
           { type: 'panel' }.merge(common).merge(
+            name: data[:name],
             width_mm: data[:width_mm],
             height_mm: data[:height_mm],
             thickness_mm: data[:thickness_mm],

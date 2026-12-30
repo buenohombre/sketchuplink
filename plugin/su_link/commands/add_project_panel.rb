@@ -10,9 +10,10 @@ module SketchupLink
       GAP_MM = 50
 
       def execute(request)
-        require_keys(
+        require_keys_with_optional(
           request,
-          %i[command container_id height_mm project_id session_token thickness_mm width_mm]
+          %i[command container_id height_mm project_id session_token thickness_mm width_mm],
+          %i[name]
         )
         authenticate(request)
 
@@ -25,7 +26,8 @@ module SketchupLink
           height_mm: request[:height_mm],
           thickness_mm: request[:thickness_mm],
           x_mm: next_free_x_mm(container, model),
-          container_id: container.id
+          container_id: container.id,
+          name: request[:name]
         )
 
         response('add_project_panel', object: ProjectSync.container_snapshot(container, model))

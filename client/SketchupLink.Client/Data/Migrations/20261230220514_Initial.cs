@@ -108,6 +108,7 @@ namespace SketchupLink.Client.Data.Migrations
                     id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
                     container_id = table.Column<string>(type: "character varying(128)", maxLength: 128, nullable: false),
                     position = table.Column<int>(type: "integer", nullable: false),
+                    name = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
                     width_mm = table.Column<double>(type: "double precision", nullable: false),
                     height_mm = table.Column<double>(type: "double precision", nullable: false),
                     thickness_mm = table.Column<double>(type: "double precision", nullable: false),

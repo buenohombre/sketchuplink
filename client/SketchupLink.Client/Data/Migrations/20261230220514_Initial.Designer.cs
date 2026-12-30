@@ -12,7 +12,7 @@ using SketchupLink.Client.Data;
 namespace SketchupLink.Client.Data.Migrations
 {
     [DbContext(typeof(SketchupLinkDbContext))]
-    [Migration("20261230110914_Initial")]
+    [Migration("20261230220514_Initial")]
     partial class Initial
     {
         /// <inheritdoc />
@@ -323,6 +323,12 @@ namespace SketchupLink.Client.Data.Migrations
                     b.Property<double>("HeightMm")
                         .HasColumnType("double precision")
                         .HasColumnName("height_mm");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("name");
 
                     b.Property<int>("Position")
                         .HasColumnType("integer")

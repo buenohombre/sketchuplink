@@ -38,7 +38,7 @@ public sealed record SyncStatusResponse(
 /// <summary>
 /// One change from the plugin's sync queue.
 /// <c>panel_container</c>: id, project_id, container_id (parent; null at the top level), name, color, transformation.
-/// <c>panel</c>: id, project_id, container_id, width_mm, height_mm, thickness_mm, x_mm, y_mm, z_mm, transformation.
+/// <c>panel</c>: id, project_id, container_id, name, width_mm, height_mm, thickness_mm, x_mm, y_mm, z_mm, transformation.
 /// <c>deleted</c>: id.
 /// </summary>
 public sealed record SketchupChange(

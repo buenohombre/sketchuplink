@@ -39,12 +39,13 @@ public sealed class AddProjectPanelCommand(
     string containerId,
     double widthMm,
     double heightMm,
-    double thicknessMm)
+    double thicknessMm,
+    string? name = null)
 {
     public async Task<PanelContainer> ExecuteAsync(SketchUpSession session, CancellationToken cancellationToken = default)
     {
         var response = await session.SendRequestAsync<AddProjectPanelResponse>(
-            new Request("add_project_panel", projectId, containerId, widthMm, heightMm, thicknessMm),
+            new Request("add_project_panel", projectId, containerId, widthMm, heightMm, thicknessMm, name),
             cancellationToken);
         response.EnsureSuccess();
         return response.Object
@@ -57,7 +58,8 @@ public sealed class AddProjectPanelCommand(
         [property: JsonPropertyName("container_id")] string ContainerId,
         [property: JsonPropertyName("width_mm")] double WidthMm,
         [property: JsonPropertyName("height_mm")] double HeightMm,
-        [property: JsonPropertyName("thickness_mm")] double ThicknessMm);
+        [property: JsonPropertyName("thickness_mm")] double ThicknessMm,
+        [property: JsonPropertyName("name"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Name);
 }
 
 /// <summary>

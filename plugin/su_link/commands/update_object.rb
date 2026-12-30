@@ -2,7 +2,7 @@ require_relative 'base'
 
 module SketchupLink
   module Commands
-    # Updates a Panel (x_mm, y_mm, z_mm, width_mm, height_mm, thickness_mm, faces)
+    # Updates a Panel (name, x_mm, y_mm, z_mm, width_mm, height_mm, thickness_mm, faces)
     # or a PanelContainer (name, color).
     class UpdateObject < Base
       def execute(request)
@@ -18,6 +18,10 @@ module SketchupLink
             validate_number!(value, name)
           elsif name == Panel::FACES_PROPERTY
             validate_faces!(value)
+          elsif name == Panel::NAME_PROPERTY
+            unless value.is_a?(String) && value.strip.length.between?(1, Panel::MAX_NAME_LENGTH)
+              raise ArgumentError, "name must contain 1 through #{Panel::MAX_NAME_LENGTH} characters."
+            end
           end
         end
 

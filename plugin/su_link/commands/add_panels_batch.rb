@@ -30,6 +30,7 @@ module SketchupLink
               y_mm: properties.fetch(:y_mm, 0),
               z_mm: properties.fetch(:z_mm, 0),
               container_id: properties[:container_id],
+              name: properties[:name],
               start_operation: false
             ).to_h
           end

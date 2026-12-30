@@ -102,6 +102,7 @@ module SketchupLink
         data.fetch(:panels, []).each do |item|
           panel = Panel.new(
             id: item[:id],
+            name: item[:name],
             x_mm: item.fetch(:x_mm, 0),
             y_mm: item.fetch(:y_mm, 0),
             z_mm: item.fetch(:z_mm, 0),
@@ -156,6 +157,9 @@ module SketchupLink
 
             validate_id!(panel[:id], 'panel id')
             ids << panel[:id]
+            unless panel[:name].nil? || panel[:name].is_a?(String)
+              raise ArgumentError, "Panel #{panel[:id]}: name must be a string."
+            end
             %i[width_mm height_mm thickness_mm].each { |name| validate_positive_number!(panel[name], name) }
             %i[x_mm y_mm z_mm].each { |name| validate_number!(panel.fetch(name, 0), name) }
             if panel[:faces]

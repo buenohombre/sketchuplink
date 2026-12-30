@@ -16,6 +16,16 @@ public sealed class UpdatePanelCommand(string id)
         return this;
     }
 
+    public UpdatePanelCommand SetName(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("Panel name is required.", nameof(name));
+        }
+        _properties["name"] = name.Trim();
+        return this;
+    }
+
     public UpdatePanelCommand SetFaces(IReadOnlyList<PanelFace> faces)
     {
         ArgumentNullException.ThrowIfNull(faces);

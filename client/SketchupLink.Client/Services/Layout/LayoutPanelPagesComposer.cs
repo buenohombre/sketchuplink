@@ -1425,6 +1425,7 @@ internal sealed class LayoutPanelPagesComposer
     private static PanelInfoLayout BuildPanelInfoCardLayout(LayoutUniquePanelSpec panel, double scaleDenom, double w)
     {
         var usableW = Math.Max(w - 5.0, 20.0);
+        var panelNamesRaw = string.Join(", ", panel.PanelNames.Select(n => n.Trim()).Where(n => n.Length > 0));
         var containersRaw = string.Join(", ", panel.ContainerNames.Select(n => n.Trim()).Where(n => n.Length > 0));
         if (containersRaw.Length == 0) containersRaw = "—";
         var scaleStr = Math.Abs(scaleDenom - Math.Round(scaleDenom)) < 0.001
@@ -1433,15 +1434,18 @@ internal sealed class LayoutPanelPagesComposer
         var baseStr = string.IsNullOrEmpty(panel.BaseSummary) ? "3·В1, 1·Ш1, 6·Низ" : panel.BaseSummary;
         var edgeRaw = string.IsNullOrEmpty(panel.EdgeSummary) ? "—" : panel.EdgeSummary;
 
-        (string Text, bool Bold, string Color, bool Wrap)[] entries =
-        [
-            ($"Контейнер: {containersRaw}", false, LayoutStyle.ColorInk, true),
-            ($"Готовый: {LayoutStyle.FormatNum(panel.WidthMm)} × {LayoutStyle.FormatNum(panel.HeightMm)} × {LayoutStyle.FormatNum(panel.ThicknessMm)} мм", false, LayoutStyle.ColorInk, false),
-            ($"Распил: {LayoutStyle.FormatNum(panel.CutWidthMm)} × {LayoutStyle.FormatNum(panel.CutHeightMm)} мм  |  Масштаб {scaleStr}", false, LayoutStyle.ColorInk, false),
-            ($"Кромка: {edgeRaw}", false, LayoutStyle.ColorInk, true),
-            ($"База (0,0): {baseStr}", false, LayoutStyle.ColorAxis, false),
-            ($"Отверстий: {panel.Holes.Count} шт.  |  Вырезов: {panel.Cutouts.Count} шт.  |  Деталей: {panel.Quantity} шт.", true, LayoutStyle.ColorInk, false)
-        ];
+        var entriesList = new List<(string Text, bool Bold, string Color, bool Wrap)>();
+        if (panelNamesRaw.Length > 0)
+        {
+            entriesList.Add(($"Деталь: {panelNamesRaw}", true, LayoutStyle.ColorInk, true));
+        }
+        entriesList.Add(($"Контейнер: {containersRaw}", false, LayoutStyle.ColorInk, true));
+        entriesList.Add(($"Готовый: {LayoutStyle.FormatNum(panel.WidthMm)} × {LayoutStyle.FormatNum(panel.HeightMm)} × {LayoutStyle.FormatNum(panel.ThicknessMm)} мм", false, LayoutStyle.ColorInk, false));
+        entriesList.Add(($"Распил: {LayoutStyle.FormatNum(panel.CutWidthMm)} × {LayoutStyle.FormatNum(panel.CutHeightMm)} мм  |  Масштаб {scaleStr}", false, LayoutStyle.ColorInk, false));
+        entriesList.Add(($"Кромка: {edgeRaw}", false, LayoutStyle.ColorInk, true));
+        entriesList.Add(($"База (0,0): {baseStr}", false, LayoutStyle.ColorAxis, false));
+        entriesList.Add(($"Отверстий: {panel.Holes.Count} шт.  |  Вырезов: {panel.Cutouts.Count} шт.  |  Деталей: {panel.Quantity} шт.", true, LayoutStyle.ColorInk, false));
+        var entries = entriesList.ToArray();
 
         var displayLines = new List<PanelInfoLine>();
         var relY = 9.5;

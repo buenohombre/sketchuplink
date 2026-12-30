@@ -52,9 +52,10 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
         double widthMm,
         double heightMm,
         double thicknessMm,
+        string? name,
         CancellationToken cancellationToken) =>
         WithSessionAsync(
-            session => new AddProjectPanelCommand(projectId, containerId, widthMm, heightMm, thicknessMm)
+            session => new AddProjectPanelCommand(projectId, containerId, widthMm, heightMm, thicknessMm, name)
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
@@ -75,6 +76,16 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
         CancellationToken cancellationToken) =>
         WithSessionAsync(
             session => new UpdatePanelContainerCommand(containerId, name, color)
+                .ExecuteAsync(session, cancellationToken),
+            cancellationToken);
+
+    public Task<Panel> UpdatePanelNameAsync(
+        string panelId,
+        string name,
+        CancellationToken cancellationToken) =>
+        WithSessionAsync(
+            session => new UpdatePanelCommand(panelId)
+                .SetName(name)
                 .ExecuteAsync(session, cancellationToken),
             cancellationToken);
 

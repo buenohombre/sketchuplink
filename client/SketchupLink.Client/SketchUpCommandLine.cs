@@ -113,11 +113,18 @@ public static class SketchUpCommandLine
             }
 
             if (string.Equals(parts[0], "set-panel", StringComparison.OrdinalIgnoreCase) &&
-                parts.Length == 4 &&
-                TryParseDimension(parts[3], out var updateValue))
+                parts.Length >= 4)
             {
-                await RunUpdatePanelAsync(session, parts[1], parts[2], updateValue);
-                continue;
+                if (string.Equals(parts[2], "name", StringComparison.OrdinalIgnoreCase))
+                {
+                    await RunUpdatePanelNameAsync(session, parts[1], string.Join(' ', parts.Skip(3)));
+                    continue;
+                }
+                if (parts.Length == 4 && TryParseDimension(parts[3], out var updateValue))
+                {
+                    await RunUpdatePanelAsync(session, parts[1], parts[2], updateValue);
+                    continue;
+                }
             }
 
             if (string.Equals(parts[0], "delete-object", StringComparison.OrdinalIgnoreCase) &&
@@ -309,6 +316,7 @@ public static class SketchUpCommandLine
                 {
                     Console.WriteLine(
                         $"{panel.Id} {panel.ObjectType} " +
+                        $"\"{panel.Name}\" " +
                         $"({panel.XMm},{panel.YMm},{panel.ZMm}) " +
                         $"{panel.WidthMm}x{panel.HeightMm}x{panel.ThicknessMm} mm");
                 }
@@ -336,6 +344,7 @@ public static class SketchUpCommandLine
             {
                 Console.WriteLine(
                     $"{panel.Id} {panel.ObjectType}: " +
+                    $"name={panel.Name}, " +
                     $"x={panel.XMm}, y={panel.YMm}, z={panel.ZMm}, " +
                     $"width={panel.WidthMm}, height={panel.HeightMm}, thickness={panel.ThicknessMm}, " +
                     $"container={panel.ContainerId}");
@@ -348,6 +357,25 @@ public static class SketchUpCommandLine
                     $"panels={string.Join(", ", container.PanelIds)}, " +
                     $"containers={string.Join(", ", container.ContainerIds)}");
             }
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Command failed: {error.Message}");
+        }
+    }
+
+    private static async Task RunUpdatePanelNameAsync(
+        SketchUpSession session,
+        string id,
+        string name)
+    {
+        try
+        {
+            var item = await new UpdatePanelCommand(id)
+                .SetName(name)
+                .ExecuteAsync(session);
+
+            Console.WriteLine($"Updated {item.Id} (\"{item.Name}\"); entity ID {item.EntityId}.");
         }
         catch (Exception error)
         {

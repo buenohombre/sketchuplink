@@ -62,6 +62,7 @@ public sealed class SketchupLinkDbContext(DbContextOptions<SketchupLinkDbContext
             panel.HasKey(item => item.Id);
             panel.Property(item => item.Id).HasMaxLength(IdMaxLength);
             panel.Property(item => item.ContainerId).HasMaxLength(IdMaxLength);
+            panel.Property(item => item.Name).HasMaxLength(NameMaxLength);
             panel.Property(item => item.FacesJson).HasColumnType("jsonb");
             panel.HasIndex(item => new { item.ContainerId, item.Position });
         });

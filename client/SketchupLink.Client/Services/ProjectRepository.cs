@@ -203,6 +203,37 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         await transaction.CommitAsync(cancellationToken);
     }
 
+    public async Task ChangePanelNameAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        await using var db = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
+
+        var now = DateTimeOffset.UtcNow;
+        var updated = await db.Panels
+            .Where(item => item.Id == panelId && item.ContainerId == containerId && item.Container!.ProjectId == projectId)
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(item => item.Name, name)
+                .SetProperty(item => item.UpdatedAt, now),
+                cancellationToken);
+
+        if (updated == 0)
+        {
+            await EnsureProjectAsync(db, projectId, cancellationToken);
+            throw new PanelNotFoundException(projectId, containerId, panelId);
+        }
+
+        await db.Projects
+            .Where(item => item.Id == projectId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(item => item.UpdatedAt, now), cancellationToken);
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
     public async Task DeletePanelContainerAsync(
         string projectId,
         string containerId,
@@ -993,7 +1024,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
         foreach (var change in panels)
         {
             rows.Panels.Add(new PanelRow(
-                change.Id, change.ContainerId!,
+                change.Id, change.ContainerId!, change.Name,
                 change.WidthMm!.Value, change.HeightMm!.Value, change.ThicknessMm!.Value,
                 PanelFaces.Serialize(change.Faces),
                 change.XMm ?? 0, change.YMm ?? 0, change.ZMm ?? 0,
@@ -1108,6 +1139,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
     private sealed record PanelRow(
         string Id,
         string ContainerId,
+        string? Name,
         double WidthMm,
         double HeightMm,
         double ThicknessMm,
@@ -1139,7 +1171,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
             {
                 var panel = container.Panels[index];
                 Panels.Add(new PanelRow(
-                    panel.Id, container.Id,
+                    panel.Id, container.Id, panel.Name,
                     panel.WidthMm, panel.HeightMm, panel.ThicknessMm,
                     PanelFaces.Serialize(panel.Faces),
                     panel.XMm, panel.YMm, panel.ZMm,
@@ -1356,10 +1388,22 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                     continue;
                 }
 
+                var normalizedName = string.IsNullOrWhiteSpace(row.Name)
+                    ? null
+                    : row.Name.Trim() is { Length: > SketchupLinkDbContext.NameMaxLength } trimmed
+                        ? trimmed[..SketchupLinkDbContext.NameMaxLength]
+                        : row.Name.Trim();
+
                 if (!panels.TryGetValue(row.Id, out var panel))
                 {
-                    panel = new PanelEntity { Id = row.Id, ContainerId = container.Id };
-                    panel.Position = row.Position ?? TakePosition(nextPosition, container.Id);
+                    var position = row.Position ?? TakePosition(nextPosition, container.Id);
+                    panel = new PanelEntity
+                    {
+                        Id = row.Id,
+                        ContainerId = container.Id,
+                        Position = position,
+                        Name = normalizedName ?? $"Панель {position + 1}"
+                    };
                     _db.Panels.Add(panel);
                     panels[row.Id] = panel;
                 }
@@ -1378,6 +1422,14 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
 
                 panel.Container = container;
                 panel.ContainerId = container.Id;
+                if (normalizedName is not null)
+                {
+                    panel.Name = normalizedName;
+                }
+                else if (string.IsNullOrWhiteSpace(panel.Name))
+                {
+                    panel.Name = $"Панель {panel.Position + 1}";
+                }
                 panel.WidthMm = row.WidthMm;
                 panel.HeightMm = row.HeightMm;
                 panel.ThicknessMm = row.ThicknessMm;
@@ -1630,6 +1682,7 @@ public sealed class ProjectRepository(IDbContextFactory<SketchupLinkDbContext> c
                             .ThenBy(panel => panel.Id, StringComparer.Ordinal)
                             .Select(panel => new PanelResponse(
                                 panel.Id,
+                                panel.Name,
                                 panel.WidthMm,
                                 panel.HeightMm,
                                 panel.ThicknessMm,

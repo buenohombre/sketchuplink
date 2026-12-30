@@ -56,6 +56,14 @@ public interface IProjectService
         AddPanelRequest request,
         CancellationToken cancellationToken);
 
+    /// <summary>Updates the name of a panel in SketchUp (if loaded) and PostgreSQL.</summary>
+    Task<ProjectResponse> ChangePanelPropertiesAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        string name,
+        CancellationToken cancellationToken);
+
     /// <summary>Updates edge banding on numbered panel faces (1..4) in SketchUp (if loaded) and PostgreSQL.</summary>
     Task<ProjectResponse> UpdatePanelFacesAsync(
         string projectId,

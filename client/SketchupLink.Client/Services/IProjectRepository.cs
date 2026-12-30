@@ -64,6 +64,13 @@ public interface IProjectRepository
         string name,
         CancellationToken cancellationToken);
 
+    Task ChangePanelNameAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        string name,
+        CancellationToken cancellationToken);
+
     /// <summary>Deletes a PanelContainer (with its nested containers and panels) from a project.</summary>
     Task DeletePanelContainerAsync(
         string projectId,

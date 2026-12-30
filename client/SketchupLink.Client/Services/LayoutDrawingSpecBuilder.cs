@@ -87,7 +87,7 @@ public static class LayoutDrawingSpecBuilder
                 orderedGroups.Add(builder);
             }
 
-            builder.AddOccurrence(occ.Panel.Id, occ.ContainerPath);
+            builder.AddOccurrence(occ.Panel.Id, occ.Panel.Name, occ.ContainerPath);
         }
 
         var uniquePanels = new List<LayoutUniquePanelSpec>(orderedGroups.Count);
@@ -141,6 +141,7 @@ public static class LayoutDrawingSpecBuilder
                 Position: position,
                 Code: code,
                 Quantity: g.Quantity,
+                PanelNames: g.PanelNames.ToArray(),
                 ContainerNames: g.ContainerNames.ToArray(),
                 PanelIds: g.PanelIds.ToArray(),
                 WidthMm: w,
@@ -455,12 +456,19 @@ public static class LayoutDrawingSpecBuilder
         public IReadOnlyList<LayoutDrillingLineSpec> Lines { get; } = lines;
         public IReadOnlyList<LayoutCutoutShapeSpec> Cutouts { get; } = cutouts;
         public List<string> PanelIds { get; } = [];
+        public List<string> PanelNames { get; } = [];
         public List<string> ContainerNames { get; } = [];
         public int Quantity => PanelIds.Count;
 
-        public void AddOccurrence(string panelId, string containerPath)
+        public void AddOccurrence(string panelId, string panelName, string containerPath)
         {
             PanelIds.Add(panelId);
+            var trimmedName = panelName?.Trim();
+            if (!string.IsNullOrEmpty(trimmedName) &&
+                !PanelNames.Contains(trimmedName, StringComparer.Ordinal))
+            {
+                PanelNames.Add(trimmedName);
+            }
             if (!ContainerNames.Contains(containerPath, StringComparer.Ordinal))
             {
                 ContainerNames.Add(containerPath);
@@ -495,6 +503,7 @@ public sealed record LayoutUniquePanelSpec(
     [property: JsonPropertyName("position")] int Position,
     [property: JsonPropertyName("code")] string Code,
     [property: JsonPropertyName("quantity")] int Quantity,
+    [property: JsonPropertyName("panel_names")] IReadOnlyList<string> PanelNames,
     [property: JsonPropertyName("container_names")] IReadOnlyList<string> ContainerNames,
     [property: JsonPropertyName("panel_ids")] IReadOnlyList<string> PanelIds,
     [property: JsonPropertyName("width_mm")] double WidthMm,

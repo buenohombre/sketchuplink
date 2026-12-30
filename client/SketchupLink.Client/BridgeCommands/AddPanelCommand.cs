@@ -9,7 +9,8 @@ public sealed class AddPanelCommand
         double xMm = 0,
         double yMm = 0,
         double zMm = 0,
-        string? containerId = null)
+        string? containerId = null,
+        string? name = null)
     {
         ValidateDimension(widthMm, nameof(widthMm));
         ValidateDimension(heightMm, nameof(heightMm));
@@ -25,6 +26,7 @@ public sealed class AddPanelCommand
         YMm = yMm;
         ZMm = zMm;
         ContainerId = containerId;
+        Name = name;
     }
 
     public double WidthMm { get; }
@@ -34,6 +36,7 @@ public sealed class AddPanelCommand
     public double YMm { get; }
     public double ZMm { get; }
     public string? ContainerId { get; }
+    public string? Name { get; }
 
     public async Task<Panel> ExecuteAsync(
         SketchUpSession session,
@@ -49,7 +52,8 @@ public sealed class AddPanelCommand
                 x_mm = XMm,
                 y_mm = YMm,
                 z_mm = ZMm,
-                container_id = ContainerId
+                container_id = ContainerId,
+                name = Name
             },
             cancellationToken);
 

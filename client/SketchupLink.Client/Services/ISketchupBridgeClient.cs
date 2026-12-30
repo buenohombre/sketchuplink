@@ -43,6 +43,7 @@ public interface ISketchupBridgeClient
         double widthMm,
         double heightMm,
         double thicknessMm,
+        string? name,
         CancellationToken cancellationToken);
 
     /// <summary>Deep-copies a PanelContainer of the project in SketchUp. Returns the copy with its content.</summary>
@@ -57,6 +58,12 @@ public interface ISketchupBridgeClient
         string containerId,
         string? name,
         string? color,
+        CancellationToken cancellationToken);
+
+    /// <summary>Updates the name of a panel in SketchUp.</summary>
+    Task<Panel> UpdatePanelNameAsync(
+        string panelId,
+        string name,
         CancellationToken cancellationToken);
 
     /// <summary>Updates the faces (edge banding on faces 1..4) of a panel in SketchUp.</summary>

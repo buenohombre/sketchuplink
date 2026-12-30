@@ -108,18 +108,64 @@ public sealed class ProjectService(
             }
         }
 
+        var panelName = ValidateName(request.Name, "Panel");
         var container = await sketchupBridgeClient.AddProjectPanelAsync(
             projectId,
             containerId,
             request.WidthMm,
             request.HeightMm,
             request.ThicknessMm,
+            panelName,
             cancellationToken);
         return await SaveContainerAsync(
             projectId,
             container with { ContainerId = parentId.Length == 0 ? null : parentId },
             "Новая панель",
             cancellationToken);
+    }
+
+    public Task<ProjectResponse> ChangePanelPropertiesAsync(
+        string projectId,
+        string containerId,
+        string panelId,
+        string name,
+        CancellationToken cancellationToken)
+    {
+        name = name?.Trim() ?? string.Empty;
+        if (name.Length is 0 or > SketchupLinkDbContext.NameMaxLength)
+        {
+            throw new ArgumentException(
+                $"Panel name must contain 1 through {SketchupLinkDbContext.NameMaxLength} characters.",
+                nameof(name));
+        }
+
+        return WithWriteLockAsync(async () =>
+        {
+            var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+            var container = project.FindContainer(containerId)
+                ?? throw new PanelContainerNotFoundException(projectId, containerId);
+            if (!container.Panels.Any(item => item.Id == panelId))
+            {
+                throw new PanelNotFoundException(projectId, containerId, panelId);
+            }
+
+            try
+            {
+                await sketchupBridgeClient.UpdatePanelNameAsync(panelId, name, cancellationToken);
+            }
+            catch (SketchupBridgeUnavailableException)
+            {
+                // SketchUp is not connected; the new name will be applied when the project is loaded.
+            }
+            catch (InvalidOperationException)
+            {
+                // The panel is not currently loaded in the active SketchUp model.
+            }
+
+            await repository.ChangePanelNameAsync(projectId, containerId, panelId, name, cancellationToken);
+            await RefreshAsync([projectId], cancellationToken);
+            return store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
+        }, cancellationToken);
     }
 
     public Task<ProjectResponse> UpdatePanelFacesAsync(
@@ -1023,13 +1069,13 @@ public sealed class ProjectService(
         return null;
     }
 
-    private static string? ValidateName(string? value)
+    private static string? ValidateName(string? value, string entityLabel = "PanelContainer")
     {
         var name = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
         if (name is { Length: > SketchupLinkDbContext.NameMaxLength })
         {
             throw new ArgumentException(
-                $"PanelContainer name must contain at most {SketchupLinkDbContext.NameMaxLength} characters.");
+                $"{entityLabel} name must contain at most {SketchupLinkDbContext.NameMaxLength} characters.");
         }
         return name;
     }
@@ -1097,7 +1143,10 @@ public sealed class ProjectService(
                         change.WidthMm!.Value,
                         change.HeightMm!.Value,
                         normalizedChangeFaces);
-                    panels.Add(change with { Faces = normalizedChangeFaces });
+                    var normalizedPanelChangeName = change.Name is { Length: > SketchupLinkDbContext.NameMaxLength }
+                        ? change.Name[..SketchupLinkDbContext.NameMaxLength]
+                        : change.Name;
+                    panels.Add(change with { Name = normalizedPanelChangeName, Faces = normalizedChangeFaces });
                     break;
 
                 case SketchupChange.DeletedType:
@@ -1254,7 +1303,10 @@ public sealed class ProjectService(
                 }
                 var normalizedFaces = PanelFaces.NormalizeFaces(panel.Faces);
                 PanelFaces.ValidateEdges(panel.Id, panel.WidthMm, panel.HeightMm, normalizedFaces);
-                normalizedPanels.Add(panel with { Faces = normalizedFaces });
+                var panelName = panel.Name is { Length: > SketchupLinkDbContext.NameMaxLength }
+                    ? panel.Name[..SketchupLinkDbContext.NameMaxLength]
+                    : panel.Name;
+                normalizedPanels.Add(panel with { Name = panelName, Faces = normalizedFaces });
             }
 
             panelCount += normalizedPanels.Count;
