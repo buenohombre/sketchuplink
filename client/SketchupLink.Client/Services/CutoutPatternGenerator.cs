@@ -20,6 +20,7 @@ public static class CutoutPatternGenerator
 
     public static readonly IReadOnlySet<string> SupportedPresets = new HashSet<string>(StringComparer.Ordinal)
     {
+        "grid_slots",
         "corner_fillet",
         "edge_fillets",
         "all_corners_fillet",
@@ -319,15 +320,32 @@ public static class CutoutPatternGenerator
                 ];
             }
 
+            case "grid_slots":
+            {
+                var slotW = PositiveOrDefault(request.WidthMm, panel.ThicknessMm, "width_mm");
+                var slotD = PositiveOrDefault(request.DepthMm, Round(depthSpan / 2.0), "depth_mm");
+                var cornerR = NonNegativeOrDefault(request.CornerRadiusMm, 0, "corner_radius_mm");
+                var mode = (request.PositionMode ?? "even_row").Trim().ToLowerInvariant();
+                var startOffset = NonNegativeOrDefault(request.OffsetMm, DefaultOffsetMm, "offset_mm");
+                var endOffset = NonNegativeOrDefault(request.EndOffsetMm, startOffset, "end_offset_mm");
+                var stepMm = PositiveOrDefault(request.StepMm, 200.0, "step_mm");
+                var count = request.Count ?? (mode == "even_row" ? 4 : null);
+
+                var starts = ComputeAlongStarts(alongSpan, slotW, startOffset, endOffset, stepMm, count, mode);
+                return starts.Select(s0 => MakeRectFromSide(side, uMax, vMax, s0, 0, slotW, slotD, cornerR)).ToList();
+            }
+
             case "edge_notch":
             {
                 var notchW = PositiveOrDefault(request.WidthMm, panel.ThicknessMm, "width_mm");
                 var notchD = PositiveOrDefault(request.DepthMm, DefaultNotchDepthMm, "depth_mm");
                 var cornerR = NonNegativeOrDefault(request.CornerRadiusMm, 0, "corner_radius_mm");
                 var mode = (request.PositionMode ?? "from_start").Trim().ToLowerInvariant();
-                var offset = NonNegativeOrDefault(request.OffsetMm, DefaultOffsetMm, "offset_mm");
+                var startOffset = NonNegativeOrDefault(request.OffsetMm, DefaultOffsetMm, "offset_mm");
+                var endOffset = NonNegativeOrDefault(request.EndOffsetMm, startOffset, "end_offset_mm");
+                var stepMm = PositiveOrDefault(request.StepMm, 200.0, "step_mm");
 
-                var starts = ComputeAlongStarts(alongSpan, notchW, offset, mode);
+                var starts = ComputeAlongStarts(alongSpan, notchW, startOffset, endOffset, stepMm, request.Count, mode);
                 return starts.Select(s0 => MakeRectFromSide(side, uMax, vMax, s0, 0, notchW, notchD, cornerR)).ToList();
             }
 
@@ -361,9 +379,11 @@ public static class CutoutPatternGenerator
                 var edgeOffset = PositiveOrDefault(request.EdgeOffsetMm, Math.Min(DefaultInnerEdgeOffsetMm, Math.Max(1.0, (depthSpan - rectD) / 2.0)), "edge_offset_mm");
                 var cornerR = NonNegativeOrDefault(request.CornerRadiusMm, 0, "corner_radius_mm");
                 var mode = (request.PositionMode ?? "center").Trim().ToLowerInvariant();
-                var offset = NonNegativeOrDefault(request.OffsetMm, DefaultOffsetMm, "offset_mm");
+                var startOffset = NonNegativeOrDefault(request.OffsetMm, DefaultOffsetMm, "offset_mm");
+                var endOffset = NonNegativeOrDefault(request.EndOffsetMm, startOffset, "end_offset_mm");
+                var stepMm = PositiveOrDefault(request.StepMm, 200.0, "step_mm");
 
-                var starts = ComputeAlongStarts(alongSpan, rectW, offset, mode);
+                var starts = ComputeAlongStarts(alongSpan, rectW, startOffset, endOffset, stepMm, request.Count, mode);
                 return starts.Select(s0 => MakeRectFromSide(side, uMax, vMax, s0, edgeOffset, rectW, rectD, cornerR)).ToList();
             }
 
@@ -372,16 +392,11 @@ public static class CutoutPatternGenerator
                 var r = PositiveOrDefault(request.RadiusMm, DefaultCircleRadiusMm, "radius_mm");
                 var edgeOffset = PositiveOrDefault(request.EdgeOffsetMm, Math.Min(Math.Max(r + 20.0, DefaultInnerEdgeOffsetMm), depthSpan / 2.0), "edge_offset_mm");
                 var mode = (request.PositionMode ?? "center").Trim().ToLowerInvariant();
-                var offset = NonNegativeOrDefault(request.OffsetMm, Math.Max(r + 20.0, DefaultOffsetMm), "offset_mm");
+                var startOffset = NonNegativeOrDefault(request.OffsetMm, Math.Max(r + 20.0, DefaultOffsetMm), "offset_mm");
+                var endOffset = NonNegativeOrDefault(request.EndOffsetMm, startOffset, "end_offset_mm");
+                var stepMm = PositiveOrDefault(request.StepMm, Math.Max(r * 2 + 40.0, 100.0), "step_mm");
 
-                var centers = mode switch
-                {
-                    "from_start" => new[] { offset },
-                    "from_end" => new[] { alongSpan - offset },
-                    "symmetric_pair" => new[] { offset, alongSpan - offset },
-                    _ => new[] { alongSpan / 2.0 }
-                };
-
+                var centers = ComputeAlongCenters(alongSpan, r, startOffset, endOffset, stepMm, request.Count, mode);
                 var circleSegments = request.Segments ?? 32;
                 return centers.Select(cAlong => MakeCircleFromSide(side, uMax, vMax, cAlong, edgeOffset, r, circleSegments)).ToList();
             }
@@ -391,14 +406,178 @@ public static class CutoutPatternGenerator
         }
     }
 
-    private static IReadOnlyList<double> ComputeAlongStarts(double alongSpan, double width, double offset, string mode) =>
-        mode switch
+    private static IReadOnlyList<double> ComputeAlongStarts(
+        double alongSpan,
+        double width,
+        double startOffset,
+        double endOffset,
+        double stepMm,
+        int? count,
+        string mode)
+    {
+        switch (mode)
         {
-            "center" => [(alongSpan - width) / 2.0],
-            "from_end" => [alongSpan - offset - width],
-            "symmetric_pair" => [offset, alongSpan - offset - width],
-            _ => [offset]
-        };
+            case "center":
+                return [(alongSpan - width) / 2.0];
+            case "from_end":
+                return [alongSpan - endOffset - width];
+            case "symmetric_pair":
+            {
+                var first = startOffset;
+                var last = alongSpan - endOffset - width;
+                return last > first + 0.5 ? [first, last] : [(alongSpan - width) / 2.0];
+            }
+            case "even_row":
+            {
+                var n = count is > 0 ? Math.Min(count.Value, 100) : 3;
+                var first = startOffset;
+                var last = alongSpan - endOffset - width;
+                if (n <= 1 || last <= first + 0.5)
+                {
+                    return [first + Math.Max(0.0, last - first) / 2.0];
+                }
+                var list = new List<double>(n);
+                for (var i = 0; i < n; i++)
+                {
+                    list.Add(first + (last - first) * i / (n - 1));
+                }
+                return list;
+            }
+            case "step_row":
+            {
+                var list = new List<double>();
+                // stepMm is the clear distance (gap) between adjacent cutouts; center-to-center pitch is width + stepMm.
+                var pitch = width + stepMm;
+                var symmetricFromCenter = startOffset <= 0.001 && endOffset <= 0.001;
+                if (symmetricFromCenter)
+                {
+                    int n;
+                    if (count is { } fixedCount and > 0)
+                    {
+                        n = Math.Min(fixedCount, 100);
+                    }
+                    else
+                    {
+                        var usable = alongSpan - width;
+                        n = usable >= 0 ? Math.Min((int)Math.Floor((usable + 0.01) / pitch) + 1, 100) : 1;
+                    }
+                    var totalSpan = (n - 1) * pitch + width;
+                    var first = (alongSpan - totalSpan) / 2.0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        list.Add(first + i * pitch);
+                    }
+                    return list;
+                }
+
+                var maxStart = alongSpan - endOffset - width;
+                if (count is { } fixedCnt and > 0)
+                {
+                    var n = Math.Min(fixedCnt, 100);
+                    for (var i = 0; i < n; i++)
+                    {
+                        list.Add(startOffset + i * pitch);
+                    }
+                }
+                else
+                {
+                    for (var s = startOffset; s <= maxStart + 0.01 && list.Count < 100; s += pitch)
+                    {
+                        list.Add(s);
+                    }
+                }
+                return list.Count > 0 ? list : [startOffset];
+            }
+            default:
+                return [startOffset];
+        }
+    }
+
+    private static IReadOnlyList<double> ComputeAlongCenters(
+        double alongSpan,
+        double radius,
+        double startOffset,
+        double endOffset,
+        double stepMm,
+        int? count,
+        string mode)
+    {
+        switch (mode)
+        {
+            case "from_start":
+                return [startOffset];
+            case "from_end":
+                return [alongSpan - endOffset];
+            case "symmetric_pair":
+            {
+                var first = startOffset;
+                var last = alongSpan - endOffset;
+                return last > first + 0.5 ? [first, last] : [alongSpan / 2.0];
+            }
+            case "even_row":
+            {
+                var n = count is > 0 ? Math.Min(count.Value, 100) : 3;
+                var first = startOffset;
+                var last = alongSpan - endOffset;
+                if (n <= 1 || last <= first + 0.5)
+                {
+                    return [(first + last) / 2.0];
+                }
+                var list = new List<double>(n);
+                for (var i = 0; i < n; i++)
+                {
+                    list.Add(first + (last - first) * i / (n - 1));
+                }
+                return list;
+            }
+            case "step_row":
+            {
+                var list = new List<double>();
+                // stepMm is the clear distance (gap) between adjacent circles; center-to-center pitch is 2*radius + stepMm.
+                var pitch = 2.0 * radius + stepMm;
+                var symmetricFromCenter = startOffset <= 0.001 && endOffset <= 0.001;
+                if (symmetricFromCenter)
+                {
+                    int n;
+                    if (count is { } fixedCount and > 0)
+                    {
+                        n = Math.Min(fixedCount, 100);
+                    }
+                    else
+                    {
+                        var usable = alongSpan - 2.0 * radius;
+                        n = usable >= 0 ? Math.Min((int)Math.Floor((usable + 0.01) / pitch) + 1, 100) : 1;
+                    }
+                    var first = (alongSpan - (n - 1) * pitch) / 2.0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        list.Add(first + i * pitch);
+                    }
+                    return list;
+                }
+
+                var maxCenter = alongSpan - endOffset;
+                if (count is { } fixedCnt and > 0)
+                {
+                    var n = Math.Min(fixedCnt, 100);
+                    for (var i = 0; i < n; i++)
+                    {
+                        list.Add(startOffset + i * pitch);
+                    }
+                }
+                else
+                {
+                    for (var c = startOffset; c <= maxCenter + 0.01 && list.Count < 100; c += pitch)
+                    {
+                        list.Add(c);
+                    }
+                }
+                return list.Count > 0 ? list : [Math.Max(startOffset, radius + 1.0)];
+            }
+            default:
+                return [alongSpan / 2.0];
+        }
+    }
 
     private static CutoutShape MakeRectFromSide(
         FaceSide side,
@@ -464,13 +643,20 @@ public static class CutoutPatternGenerator
 
         return preset switch
         {
+            "grid_slots" => $"Ячеистый ряд ({shapes.Count}× {FormatRectDims(first)}, {face.Code} от {refFace.Code})",
             "corner_fillet" => $"Скругление угла R{FormatDim(first?.RadiusMm ?? 0)} ({face.Code} от {refFace.Code})",
             "edge_fillets" => $"Скругление 2 углов R{FormatDim(first?.RadiusMm ?? 0)} ({face.Code} от {refFace.Code})",
             "all_corners_fillet" => $"Скругление 4 углов R{FormatDim(first?.RadiusMm ?? 0)} ({face.Code})",
-            "edge_notch" => $"Выпил на краю {FormatRectDims(first)} ({face.Code} от {refFace.Code})",
+            "edge_notch" => shapes.Count > 1
+                ? $"Выпилы на краю ({shapes.Count}× {FormatRectDims(first)}, {face.Code} от {refFace.Code})"
+                : $"Выпил на краю {FormatRectDims(first)} ({face.Code} от {refFace.Code})",
             "corner_notch" => $"Выпил угла {FormatRectDims(first)} ({face.Code} от {refFace.Code})",
-            "inner_rect" => $"Сквозной паз {FormatRectDims(first)} ({face.Code} от {refFace.Code})",
-            "inner_circle" => $"Круглый вырез Ø{FormatDim((first?.RadiusMm ?? 0) * 2)} ({face.Code} от {refFace.Code})",
+            "inner_rect" => shapes.Count > 1
+                ? $"Сквозные пазы ({shapes.Count}× {FormatRectDims(first)}, {face.Code} от {refFace.Code})"
+                : $"Сквозной паз {FormatRectDims(first)} ({face.Code} от {refFace.Code})",
+            "inner_circle" => shapes.Count > 1
+                ? $"Круглые вырезы ({shapes.Count}× Ø{FormatDim((first?.RadiusMm ?? 0) * 2)}, {face.Code} от {refFace.Code})"
+                : $"Круглый вырез Ø{FormatDim((first?.RadiusMm ?? 0) * 2)} ({face.Code} от {refFace.Code})",
             _ => $"Вырез ({face.Code} от {refFace.Code})"
         };
     }

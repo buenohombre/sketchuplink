@@ -1645,6 +1645,49 @@ h2 {
   background: rgb(245 158 11 / 12%);
 }
 
+.input-with-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.input-with-chip .drilling-input {
+  flex: 1 1 auto;
+}
+
+.cutout-form-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid #26303e;
+  font-size: 12px;
+  color: #e8edf4;
+}
+
+.drilling-form.is-editing-form,
+.cutout-form.is-editing-form {
+  border-color: rgb(245 158 11 / 55%);
+}
+
+.drilling-item.is-editing {
+  border-color: rgb(245 158 11 / 65%);
+}
+
+.edge-batch-btn.is-active-edit {
+  color: #1c1205;
+  border-color: #f59e0b;
+  background: #f59e0b;
+}
+
+.shape-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 .svg-hole.kind-dowel {
   fill: rgb(56 189 248 / 30%);
   stroke: #38bdf8;

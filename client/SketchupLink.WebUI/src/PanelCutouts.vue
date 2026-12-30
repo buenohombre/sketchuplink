@@ -22,20 +22,23 @@ const BASE_PAIRS = [
 ]
 
 const PRESETS = [
-  { id: 'edge_notch', label: 'Прямоугольный выпил на краю (под вставку панели)' },
+  { id: 'grid_slots', label: 'Ячеистый стол: ряд пазов вполдерева' },
+  { id: 'edge_notch', label: 'Прямоугольный выпил на краю (один или ряд)' },
   { id: 'corner_fillet', label: 'Скругление угла (R)' },
   { id: 'edge_fillets', label: 'Скругление 2 углов на грани (2×R)' },
   { id: 'all_corners_fillet', label: 'Скругление всех 4 углов (4×R)' },
   { id: 'corner_notch', label: 'Прямоугольный выпил угла (Г-вырез)' },
-  { id: 'inner_rect', label: 'Внутренний сквозной паз / окно' },
-  { id: 'inner_circle', label: 'Сквозной круглый вырез (Ø)' },
+  { id: 'inner_rect', label: 'Внутренний сквозной паз / окно (один или ряд)' },
+  { id: 'inner_circle', label: 'Сквозной круглый вырез (Ø, один или ряд)' },
   { id: 'custom', label: 'Произвольные фигуры (ручной ввод)' },
 ]
 
 const EDGE_POSITION_MODES = [
-  { id: 'from_start', label: 'От начала базовой грани' },
-  { id: 'center', label: 'По центру грани' },
-  { id: 'from_end', label: 'От конца грани' },
+  { id: 'even_row', label: 'Ряд равномерно по длине (кол-во)' },
+  { id: 'step_row', label: 'Ряд с заданным шагом' },
+  { id: 'from_start', label: 'Один от начала базовой грани' },
+  { id: 'center', label: 'Один по центру грани' },
+  { id: 'from_end', label: 'Один от конца грани' },
   { id: 'symmetric_pair', label: 'Два симметричных выпила' },
 ]
 
@@ -57,8 +60,37 @@ const anyApplied = computed(() => appliedCount.value > 0)
 const isBusy = computed(() => !!tree.busy || !!tree.panelBusy[props.panel.id])
 
 const showAddForm = ref(false)
+const editingCutoutId = ref('')
+const isEditing = computed(() => editingCutoutId.value !== '')
+const editingCutout = computed(() =>
+  editingCutoutId.value ? cutouts.value.find((c) => c.id === editingCutoutId.value) ?? null : null,
+)
+let suppressFormWatchers = false
+
 const openShapes = tree.openCutoutShapes
 const shapeSelectionId = (cutout, sIdx) => `${cutout.id}:shape:${sIdx}`
+const addingShapeFor = ref('')
+const editingShapeKey = ref('')
+const editShapeDraft = reactive({
+  kind: 'rect',
+  corner: 'u0_v0',
+  radius_mm: 30,
+  u_mm: 0,
+  v_mm: 0,
+  width_u_mm: 18,
+  height_v_mm: 50,
+  corner_radius_mm: 0,
+})
+const newShapeDraft = reactive({
+  kind: 'rect',
+  corner: 'u0_v0',
+  radius_mm: 30,
+  u_mm: 100,
+  v_mm: 0,
+  width_u_mm: Number(props.panel.thickness_mm) || 18,
+  height_v_mm: 50,
+  corner_radius_mm: 0,
+})
 
 function adjacentFaceNumbers(faceNumber) {
   if (faceNumber === 5 || faceNumber === 6) return [1, 2, 3, 4]
@@ -76,15 +108,18 @@ function axisBaseFacesFor(faceNumber) {
 const oppFace = (n) => ({ 1: 2, 2: 1, 3: 4, 4: 3, 5: 6, 6: 5 })[n] ?? n
 
 const form = reactive({
-  preset: 'edge_notch',
+  preset: 'grid_slots',
   face_number: 5,
   reference_edge: tree.panelBaseFaces(props.panel).h,
   name: '',
-  position_mode: 'from_start',
-  offset_mm: 50,
+  position_mode: 'even_row',
+  offset_mm: 80,
+  end_offset_mm: 80,
+  step_mm: 200,
+  count: 4,
   edge_offset_mm: 60,
   width_mm: Number(props.panel.thickness_mm) || 18,
-  depth_mm: 50,
+  depth_mm: Number((Number(props.panel.height_mm) / 2).toFixed(1)),
   radius_mm: 30,
   diameter_mm: 60,
   corner_radius_mm: 0,
@@ -99,12 +134,36 @@ const validRefFaces = computed(() => {
   return nums.map((n) => faces.value.find((f) => f.number === n)).filter(Boolean)
 })
 
+const currentDepthSpan = computed(() => {
+  const dims = faceDims(form.face_number)
+  const side = resolveSide(form.face_number, form.reference_edge)
+  return side === 'v0' || side === 'vMax' ? dims.vMax : dims.uMax
+})
+
+function setHalfDepth() {
+  form.depth_mm = Number((currentDepthSpan.value / 2).toFixed(2))
+}
+
 watch(
   () => form.face_number,
   (faceNum) => {
+    if (suppressFormWatchers) return
     const valid = adjacentFaceNumbers(faceNum)
     if (!valid.includes(form.reference_edge)) {
       form.reference_edge = axisBaseFacesFor(faceNum).vBase
+    }
+    if (form.preset === 'grid_slots') {
+      setHalfDepth()
+    }
+  },
+)
+
+watch(
+  () => form.reference_edge,
+  () => {
+    if (suppressFormWatchers) return
+    if (form.preset === 'grid_slots') {
+      setHalfDepth()
     }
   },
 )
@@ -112,7 +171,13 @@ watch(
 watch(
   () => form.preset,
   (presetId) => {
-    if (presetId === 'corner_fillet' || presetId === 'corner_notch') {
+    if (suppressFormWatchers) return
+    if (presetId === 'grid_slots') {
+      form.position_mode = 'even_row'
+      form.width_mm = Number(props.panel.thickness_mm) || 18
+      setHalfDepth()
+      form.count = 4
+    } else if (presetId === 'corner_fillet' || presetId === 'corner_notch') {
       form.position_mode = 'start'
     } else if (presetId === 'inner_rect' || presetId === 'inner_circle') {
       form.position_mode = 'center'
@@ -226,11 +291,96 @@ function makeCircleFromSide(side, uMax, vMax, alongCenter, inwardCenter, radius)
   }
 }
 
-function computeAlongStarts(alongSpan, width, offset, mode) {
+function computeAlongStarts(alongSpan, width, startOffset, endOffset, stepMm, count, mode) {
   if (mode === 'center') return [(alongSpan - width) / 2]
-  if (mode === 'from_end') return [alongSpan - offset - width]
-  if (mode === 'symmetric_pair') return [offset, alongSpan - offset - width]
-  return [offset]
+  if (mode === 'from_end') return [alongSpan - endOffset - width]
+  if (mode === 'symmetric_pair') {
+    const first = startOffset
+    const last = alongSpan - endOffset - width
+    return last > first + 0.5 ? [first, last] : [(alongSpan - width) / 2]
+  }
+  if (mode === 'even_row') {
+    const n = Math.max(1, Math.min(100, Number(count) || 3))
+    const first = startOffset
+    const last = alongSpan - endOffset - width
+    if (n <= 1 || last <= first + 0.5) return [first + Math.max(0, last - first) / 2]
+    const list = []
+    for (let i = 0; i < n; i++) list.push(first + ((last - first) * i) / (n - 1))
+    return list
+  }
+  if (mode === 'step_row') {
+    const gap = Math.max(1, Number(stepMm) || 200)
+    const pitch = width + gap
+    const fixedCount = Number(count) > 0 ? Math.min(100, Number(count)) : 0
+    const list = []
+    if (startOffset <= 0.001 && endOffset <= 0.001) {
+      const usable = alongSpan - width
+      const n = fixedCount > 0
+        ? fixedCount
+        : usable >= 0
+          ? Math.min(100, Math.floor((usable + 0.01) / pitch) + 1)
+          : 1
+      const first = (alongSpan - (n - 1) * pitch - width) / 2
+      for (let i = 0; i < n; i++) list.push(first + i * pitch)
+      return list
+    }
+    if (fixedCount > 0) {
+      for (let i = 0; i < fixedCount; i++) list.push(startOffset + i * pitch)
+    } else {
+      const maxStart = alongSpan - endOffset - width
+      for (let s = startOffset; s <= maxStart + 0.01 && list.length < 100; s += pitch) {
+        list.push(s)
+      }
+    }
+    return list.length > 0 ? list : [startOffset]
+  }
+  return [startOffset]
+}
+
+function computeAlongCenters(alongSpan, radius, startOffset, endOffset, stepMm, count, mode) {
+  if (mode === 'from_start') return [startOffset]
+  if (mode === 'from_end') return [alongSpan - endOffset]
+  if (mode === 'symmetric_pair') {
+    const first = startOffset
+    const last = alongSpan - endOffset
+    return last > first + 0.5 ? [first, last] : [alongSpan / 2]
+  }
+  if (mode === 'even_row') {
+    const n = Math.max(1, Math.min(100, Number(count) || 3))
+    const first = startOffset
+    const last = alongSpan - endOffset
+    if (n <= 1 || last <= first + 0.5) return [(first + last) / 2]
+    const list = []
+    for (let i = 0; i < n; i++) list.push(first + ((last - first) * i) / (n - 1))
+    return list
+  }
+  if (mode === 'step_row') {
+    const gap = Math.max(1, Number(stepMm) || 100)
+    const pitch = 2 * radius + gap
+    const fixedCount = Number(count) > 0 ? Math.min(100, Number(count)) : 0
+    const list = []
+    if (startOffset <= 0.001 && endOffset <= 0.001) {
+      const usable = alongSpan - 2 * radius
+      const n = fixedCount > 0
+        ? fixedCount
+        : usable >= 0
+          ? Math.min(100, Math.floor((usable + 0.01) / pitch) + 1)
+          : 1
+      const first = (alongSpan - (n - 1) * pitch) / 2
+      for (let i = 0; i < n; i++) list.push(first + i * pitch)
+      return list
+    }
+    if (fixedCount > 0) {
+      for (let i = 0; i < fixedCount; i++) list.push(startOffset + i * pitch)
+    } else {
+      const maxCenter = alongSpan - endOffset
+      for (let c = startOffset; c <= maxCenter + 0.01 && list.length < 100; c += pitch) {
+        list.push(c)
+      }
+    }
+    return list.length > 0 ? list : [startOffset]
+  }
+  return [alongSpan / 2]
 }
 
 const previewGeometry = computed(() => {
@@ -277,12 +427,14 @@ const previewGeometry = computed(() => {
     for (const c of ['u0_v0', 'u1_v0', 'u0_v1', 'u1_v1']) {
       shapes.push({ kind: 'fillet', corner: c, radius_mm: r })
     }
-  } else if (form.preset === 'edge_notch') {
+  } else if (form.preset === 'grid_slots' || form.preset === 'edge_notch') {
     const w = Math.max(1, Number(form.width_mm) || 18)
     const d = Math.max(1, Number(form.depth_mm) || 50)
-    const off = Math.max(0, Number(form.offset_mm) || 0)
+    const startOff = Math.max(0, Number(form.offset_mm) || 0)
+    const endOff = Math.max(0, Number(form.end_offset_mm) || 0)
     const cr = Math.max(0, Number(form.corner_radius_mm) || 0)
-    for (const s0 of computeAlongStarts(alongSpan, w, off, form.position_mode)) {
+    const starts = computeAlongStarts(alongSpan, w, startOff, endOff, form.step_mm, form.count, form.position_mode)
+    for (const s0 of starts) {
       shapes.push(makeRectFromSide(side, dims.uMax, dims.vMax, s0, 0, w, d, cr))
     }
   } else if (form.preset === 'corner_notch') {
@@ -299,29 +451,42 @@ const previewGeometry = computed(() => {
     const w = Math.max(1, Number(form.width_mm) || 100)
     const d = Math.max(1, Number(form.depth_mm) || 18)
     const eOff = Math.max(1, Number(form.edge_offset_mm) || 60)
-    const off = Math.max(0, Number(form.offset_mm) || 0)
+    const startOff = Math.max(0, Number(form.offset_mm) || 0)
+    const endOff = Math.max(0, Number(form.end_offset_mm) || 0)
     const cr = Math.max(0, Number(form.corner_radius_mm) || 0)
-    for (const s0 of computeAlongStarts(alongSpan, w, off, form.position_mode)) {
+    const starts = computeAlongStarts(alongSpan, w, startOff, endOff, form.step_mm, form.count, form.position_mode)
+    for (const s0 of starts) {
       shapes.push(makeRectFromSide(side, dims.uMax, dims.vMax, s0, eOff, w, d, cr))
     }
   } else if (form.preset === 'inner_circle') {
     const r = Math.max(1, (Number(form.diameter_mm) || 60) / 2)
     const eOff = Math.max(1, Number(form.edge_offset_mm) || 60)
-    const off = Math.max(0, Number(form.offset_mm) || 50)
-    const centers =
-      form.position_mode === 'from_start'
-        ? [off]
-        : form.position_mode === 'from_end'
-          ? [alongSpan - off]
-          : form.position_mode === 'symmetric_pair'
-            ? [off, alongSpan - off]
-            : [alongSpan / 2]
+    const startOff = Math.max(0, Number(form.offset_mm) || 0)
+    const endOff = Math.max(0, Number(form.end_offset_mm) || 0)
+    const centers = computeAlongCenters(alongSpan, r, startOff, endOff, form.step_mm, form.count, form.position_mode)
     for (const c of centers) {
       shapes.push(makeCircleFromSide(side, dims.uMax, dims.vMax, c, eOff, r))
     }
   }
 
-  return { ...dims, shapes }
+  let gapMm = null
+  if (shapes.length >= 2) {
+    const a = shapes[0]
+    const b = shapes[1]
+    if (a.kind === 'rect' && b.kind === 'rect') {
+      const du = Math.abs(b.u_mm - a.u_mm)
+      const dv = Math.abs(b.v_mm - a.v_mm)
+      const g = du >= dv
+        ? Math.max(a.u_mm, b.u_mm) - (Math.min(a.u_mm, b.u_mm) + a.width_u_mm)
+        : Math.max(a.v_mm, b.v_mm) - (Math.min(a.v_mm, b.v_mm) + a.height_v_mm)
+      if (g >= 0) gapMm = Number(g.toFixed(1))
+    } else if (a.kind === 'circle' && b.kind === 'circle') {
+      const g = Math.hypot(b.u_mm - a.u_mm, b.v_mm - a.v_mm) - a.radius_mm - b.radius_mm
+      if (g >= 0) gapMm = Number(g.toFixed(1))
+    }
+  }
+
+  return { ...dims, shapes, gapMm }
 })
 
 const isFlatFace = computed(() => form.face_number === 5 || form.face_number === 6)
@@ -487,7 +652,281 @@ function removeCustomShapeRow(index) {
   if (form.custom_shapes.length > 1) form.custom_shapes.splice(index, 1)
 }
 
+function toEditableCustomShape(s) {
+  return {
+    kind: s.kind || 'rect',
+    corner: s.corner || 'u0_v0',
+    radius_mm: s.radius_mm ?? 30,
+    u_mm: s.u_mm ?? 0,
+    v_mm: s.v_mm ?? 0,
+    width_u_mm: s.width_u_mm ?? (Number(props.panel.thickness_mm) || 18),
+    height_v_mm: s.height_v_mm ?? 50,
+    corner_radius_mm: s.corner_radius_mm ?? 0,
+  }
+}
+
+function toggleAddForm() {
+  if (showAddForm.value && !isEditing.value) {
+    closeForm()
+    return
+  }
+  editingCutoutId.value = ''
+  form.name = ''
+  showAddForm.value = true
+}
+
+function closeForm() {
+  showAddForm.value = false
+  editingCutoutId.value = ''
+  form.name = ''
+}
+
+const CUTOUT_META_KEY = 'sketchupLink.cutoutFormMeta'
+
+function readAllCutoutMeta() {
+  try {
+    return JSON.parse(localStorage.getItem(CUTOUT_META_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function loadCutoutFormMeta(cutoutId) {
+  return readAllCutoutMeta()[cutoutId] ?? null
+}
+
+function saveCutoutFormMeta(cutoutId) {
+  if (!cutoutId) return
+  try {
+    const all = readAllCutoutMeta()
+    all[cutoutId] = {
+      position_mode: form.position_mode,
+      offset_mm: Number(form.offset_mm) || 0,
+      end_offset_mm: Number(form.end_offset_mm) || 0,
+      step_mm: Number(form.step_mm) || 200,
+      count: Number(form.count) || 0,
+    }
+    localStorage.setItem(CUTOUT_META_KEY, JSON.stringify(all))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function startEditCutout(cutout) {
+  if (showAddForm.value && editingCutoutId.value === cutout.id) {
+    closeForm()
+    return
+  }
+
+  suppressFormWatchers = true
+  try {
+    editingCutoutId.value = cutout.id
+    form.face_number = cutout.face_number
+    form.reference_edge = cutout.reference_edge
+    form.name = cutout.name
+    form.custom_shapes = (cutout.shapes?.length ? cutout.shapes : [{ kind: 'rect', u_mm: 50, v_mm: 0, width_u_mm: 18, height_v_mm: 50 }]).map(toEditableCustomShape)
+
+    const dims = faceDims(cutout.face_number)
+    const side = resolveSide(cutout.face_number, cutout.reference_edge)
+    const alongSpan = side === 'v0' || side === 'vMax' ? dims.uMax : dims.vMax
+    const shapes = cutout.shapes || []
+    const knownPreset = PRESETS.some((p) => p.id === cutout.preset) ? cutout.preset : 'custom'
+    const savedMeta = loadCutoutFormMeta(cutout.id)
+
+    let resolvedPreset = 'custom'
+    if (knownPreset === 'corner_fillet' && shapes.length === 1 && shapes[0].kind === 'fillet') {
+      resolvedPreset = 'corner_fillet'
+      form.radius_mm = shapes[0].radius_mm ?? 30
+      const [, endCorner] = cornersOfSide(side)
+      form.position_mode = shapes[0].corner === endCorner ? 'end' : 'start'
+    } else if (knownPreset === 'edge_fillets' && shapes.length === 2 && shapes.every((s) => s.kind === 'fillet')) {
+      resolvedPreset = 'edge_fillets'
+      form.radius_mm = shapes[0].radius_mm ?? 30
+    } else if (knownPreset === 'all_corners_fillet' && shapes.length === 4 && shapes.every((s) => s.kind === 'fillet')) {
+      resolvedPreset = 'all_corners_fillet'
+      form.radius_mm = shapes[0].radius_mm ?? 30
+    } else if (
+      (knownPreset === 'grid_slots' || knownPreset === 'edge_notch' || knownPreset === 'corner_notch' || knownPreset === 'inner_rect') &&
+      shapes.length > 0 &&
+      shapes.every((s) => s.kind === 'rect')
+    ) {
+      const mapped = shapes
+        .map((s) => {
+          if (side === 'v0') return { alongStart: s.u_mm, inwardStart: s.v_mm, alongSize: s.width_u_mm, inwardSize: s.height_v_mm, cr: s.corner_radius_mm || 0 }
+          if (side === 'vMax') return { alongStart: s.u_mm, inwardStart: dims.vMax - s.v_mm - s.height_v_mm, alongSize: s.width_u_mm, inwardSize: s.height_v_mm, cr: s.corner_radius_mm || 0 }
+          if (side === 'u0') return { alongStart: s.v_mm, inwardStart: s.u_mm, alongSize: s.height_v_mm, inwardSize: s.width_u_mm, cr: s.corner_radius_mm || 0 }
+          return { alongStart: s.v_mm, inwardStart: dims.uMax - s.u_mm - s.width_u_mm, alongSize: s.height_v_mm, inwardSize: s.width_u_mm, cr: s.corner_radius_mm || 0 }
+        })
+        .sort((a, b) => a.alongStart - b.alongStart)
+
+      const first = mapped[0]
+      const last = mapped[mapped.length - 1]
+      const uniform = mapped.every(
+        (m) =>
+          Math.abs(m.alongSize - first.alongSize) < 0.05 &&
+          Math.abs(m.inwardSize - first.inwardSize) < 0.05 &&
+          Math.abs(m.inwardStart - first.inwardStart) < 0.05,
+      )
+
+      if (uniform) {
+        resolvedPreset = knownPreset
+        form.width_mm = Number(first.alongSize.toFixed(2))
+        form.depth_mm = Number(first.inwardSize.toFixed(2))
+        form.corner_radius_mm = Number(first.cr.toFixed(2))
+        form.edge_offset_mm = Number(Math.max(1, first.inwardStart).toFixed(2))
+        const startOff = Number(Math.max(0, first.alongStart).toFixed(2))
+        const endOff = Number(Math.max(0, alongSpan - (last.alongStart + last.alongSize)).toFixed(2))
+        form.offset_mm = startOff
+        form.end_offset_mm = endOff
+        form.count = mapped.length
+        const pitch = mapped.length >= 2
+          ? mapped[1].alongStart - mapped[0].alongStart
+          : first.alongSize + form.step_mm
+        const gap = Number(Math.max(1, pitch - first.alongSize).toFixed(2))
+        const equalStep = mapped.length >= 2 && mapped.every((m, idx) =>
+          idx === 0 || Math.abs((m.alongStart - mapped[idx - 1].alongStart) - pitch) < 0.15,
+        )
+        form.step_mm = gap
+
+        if (knownPreset === 'corner_notch') {
+          form.position_mode = mapped.length >= 2 ? 'both' : first.alongStart > alongSpan / 2 ? 'end' : 'start'
+        } else if (savedMeta?.position_mode === 'step_row' && equalStep && Math.abs((savedMeta.step_mm || 0) - gap) < 0.2) {
+          form.position_mode = 'step_row'
+          form.step_mm = savedMeta.step_mm
+          form.count = savedMeta.count
+          form.offset_mm = savedMeta.offset_mm
+          form.end_offset_mm = savedMeta.end_offset_mm
+        } else if (savedMeta?.position_mode === 'even_row' && mapped.length >= 2) {
+          form.position_mode = 'even_row'
+        } else if (mapped.length >= 2 && equalStep) {
+          const isSymmetric = Math.abs(startOff - endOff) < 0.15
+          const isCleanStep = Math.abs(gap - Math.round(gap * 2) / 2) < 0.02
+          const centeredFirst = (alongSpan - (mapped.length - 1) * pitch - first.alongSize) / 2
+          if (isSymmetric && isCleanStep && Math.abs(startOff - centeredFirst) < 0.15) {
+            const maxFit = Math.floor((alongSpan - first.alongSize + 0.01) / pitch) + 1
+            form.position_mode = 'step_row'
+            form.offset_mm = 0
+            form.end_offset_mm = 0
+            form.count = mapped.length === maxFit ? 0 : mapped.length
+          } else if (!isSymmetric) {
+            form.position_mode = 'step_row'
+          } else if (mapped.length === 2) {
+            form.position_mode = 'symmetric_pair'
+          } else {
+            form.position_mode = 'even_row'
+          }
+        } else if (mapped.length === 2) {
+          form.position_mode = Math.abs(startOff - endOff) < 1 ? 'symmetric_pair' : 'even_row'
+        } else {
+          form.position_mode = Math.abs(startOff - endOff) < 1 ? 'center' : 'from_start'
+        }
+      }
+    } else if (knownPreset === 'inner_circle' && shapes.length > 0 && shapes.every((s) => s.kind === 'circle')) {
+      const mapped = shapes
+        .map((s) => {
+          if (side === 'v0') return { along: s.u_mm, inward: s.v_mm, r: s.radius_mm }
+          if (side === 'vMax') return { along: s.u_mm, inward: dims.vMax - s.v_mm, r: s.radius_mm }
+          if (side === 'u0') return { along: s.v_mm, inward: s.u_mm, r: s.radius_mm }
+          return { along: s.v_mm, inward: dims.uMax - s.u_mm, r: s.radius_mm }
+        })
+        .sort((a, b) => a.along - b.along)
+
+      const first = mapped[0]
+      const last = mapped[mapped.length - 1]
+      const uniform = mapped.every(
+        (m) => Math.abs(m.r - first.r) < 0.05 && Math.abs(m.inward - first.inward) < 0.05,
+      )
+      if (uniform) {
+        resolvedPreset = 'inner_circle'
+        form.diameter_mm = Number((first.r * 2).toFixed(2))
+        form.edge_offset_mm = Number(Math.max(1, first.inward).toFixed(2))
+        const startOff = Number(Math.max(0, first.along).toFixed(2))
+        const endOff = Number(Math.max(0, alongSpan - last.along).toFixed(2))
+        form.offset_mm = startOff
+        form.end_offset_mm = endOff
+        form.count = mapped.length
+        const pitch = mapped.length >= 2
+          ? mapped[1].along - mapped[0].along
+          : 2 * first.r + form.step_mm
+        const gap = Number(Math.max(1, pitch - 2 * first.r).toFixed(2))
+        const equalStep = mapped.length >= 2 && mapped.every((m, idx) =>
+          idx === 0 || Math.abs((m.along - mapped[idx - 1].along) - pitch) < 0.15,
+        )
+        form.step_mm = gap
+
+        if (savedMeta?.position_mode === 'step_row' && equalStep && Math.abs((savedMeta.step_mm || 0) - gap) < 0.2) {
+          form.position_mode = 'step_row'
+          form.step_mm = savedMeta.step_mm
+          form.count = savedMeta.count
+          form.offset_mm = savedMeta.offset_mm
+          form.end_offset_mm = savedMeta.end_offset_mm
+        } else if (savedMeta?.position_mode === 'even_row' && mapped.length >= 2) {
+          form.position_mode = 'even_row'
+        } else if (mapped.length >= 2 && equalStep) {
+          const isSymmetric = Math.abs(startOff - endOff) < 0.15
+          const isCleanStep = Math.abs(gap - Math.round(gap * 2) / 2) < 0.02
+          const centeredFirst = (alongSpan - (mapped.length - 1) * pitch) / 2
+          if (isSymmetric && isCleanStep && Math.abs(startOff - centeredFirst) < 0.15) {
+            const maxFit = Math.floor((alongSpan - 2 * first.r + 0.01) / pitch) + 1
+            form.position_mode = 'step_row'
+            form.offset_mm = 0
+            form.end_offset_mm = 0
+            form.count = mapped.length === maxFit ? 0 : mapped.length
+          } else if (!isSymmetric) {
+            form.position_mode = 'step_row'
+          } else if (mapped.length === 2) {
+            form.position_mode = 'symmetric_pair'
+          } else {
+            form.position_mode = 'even_row'
+          }
+        } else if (mapped.length === 2) {
+          form.position_mode = Math.abs(startOff - endOff) < 1 ? 'symmetric_pair' : 'even_row'
+        } else {
+          form.position_mode = Math.abs(startOff - endOff) < 1 ? 'center' : 'from_start'
+        }
+      }
+    }
+
+    form.preset = resolvedPreset
+    showAddForm.value = true
+  } finally {
+    suppressFormWatchers = false
+  }
+}
+
 async function submitAddForm() {
+  if (isEditing.value && editingCutout.value) {
+    const shapes = previewGeometry.value.shapes.map((s) => {
+      if (s.kind === 'fillet') {
+        return { kind: 'fillet', corner: s.corner || 'u0_v0', radius_mm: Number(s.radius_mm) }
+      }
+      if (s.kind === 'circle') {
+        return { kind: 'circle', u_mm: Number(s.u_mm), v_mm: Number(s.v_mm), radius_mm: Number(s.radius_mm) }
+      }
+      return {
+        kind: 'rect',
+        u_mm: Number(s.u_mm),
+        v_mm: Number(s.v_mm),
+        width_u_mm: Number(s.width_u_mm),
+        height_v_mm: Number(s.height_v_mm),
+        corner_radius_mm: Number(s.corner_radius_mm) > 0 ? Number(s.corner_radius_mm) : null,
+      }
+    })
+    const editedId = editingCutout.value.id
+    const ok = await tree.updateCutout(editingCutout.value, {
+      name: form.name.trim() || editingCutout.value.name,
+      face_number: Number(form.face_number),
+      reference_edge: Number(form.reference_edge),
+      preset: form.preset,
+      shapes,
+    })
+    if (ok) {
+      saveCutoutFormMeta(editedId)
+      closeForm()
+    }
+    return
+  }
+
   const payload = {
     panel_id: props.panel.id,
     face_number: Number(form.face_number),
@@ -517,11 +956,18 @@ async function submitAddForm() {
   } else if (form.preset === 'corner_fillet' || form.preset === 'edge_fillets' || form.preset === 'all_corners_fillet') {
     payload.radius_mm = Number(form.radius_mm)
     if (form.preset === 'corner_fillet') payload.position_mode = form.position_mode
-  } else if (form.preset === 'edge_notch') {
+  } else if (form.preset === 'grid_slots' || form.preset === 'edge_notch') {
     payload.width_mm = Number(form.width_mm)
     payload.depth_mm = Number(form.depth_mm)
     payload.position_mode = form.position_mode
     payload.offset_mm = Number(form.offset_mm)
+    payload.end_offset_mm = Number(form.end_offset_mm)
+    if (form.position_mode === 'step_row') {
+      payload.step_mm = Number(form.step_mm)
+      if (Number(form.count) > 0) payload.count = Number(form.count)
+    } else if (form.position_mode === 'even_row') {
+      payload.count = Number(form.count)
+    }
     if (Number(form.corner_radius_mm) > 0) payload.corner_radius_mm = Number(form.corner_radius_mm)
   } else if (form.preset === 'corner_notch') {
     payload.width_mm = Number(form.width_mm)
@@ -534,23 +980,143 @@ async function submitAddForm() {
     payload.edge_offset_mm = Number(form.edge_offset_mm)
     payload.position_mode = form.position_mode
     payload.offset_mm = Number(form.offset_mm)
+    payload.end_offset_mm = Number(form.end_offset_mm)
+    if (form.position_mode === 'step_row') {
+      payload.step_mm = Number(form.step_mm)
+      if (Number(form.count) > 0) payload.count = Number(form.count)
+    } else if (form.position_mode === 'even_row') {
+      payload.count = Number(form.count)
+    }
     if (Number(form.corner_radius_mm) > 0) payload.corner_radius_mm = Number(form.corner_radius_mm)
   } else if (form.preset === 'inner_circle') {
     payload.radius_mm = Number(form.diameter_mm) / 2
     payload.edge_offset_mm = Number(form.edge_offset_mm)
     payload.position_mode = form.position_mode
     payload.offset_mm = Number(form.offset_mm)
+    payload.end_offset_mm = Number(form.end_offset_mm)
+    if (form.position_mode === 'step_row') {
+      payload.step_mm = Number(form.step_mm)
+      if (Number(form.count) > 0) payload.count = Number(form.count)
+    } else if (form.position_mode === 'even_row') {
+      payload.count = Number(form.count)
+    }
   }
 
+  const existingIds = new Set(cutouts.value.map((c) => c.id))
   const ok = await tree.createCutout(props.panel, payload)
   if (ok) {
-    form.name = ''
-    showAddForm.value = false
+    const added = cutouts.value.find((c) => !existingIds.has(c.id))
+    if (added) saveCutoutFormMeta(added.id)
+    closeForm()
   }
+}
+
+function startEditSingleShape(cutout, sIdx) {
+  const key = shapeSelectionId(cutout, sIdx)
+  if (editingShapeKey.value === key) {
+    editingShapeKey.value = ''
+    return
+  }
+  const s = cutout.shapes[sIdx]
+  if (!s) return
+  editingShapeKey.value = key
+  editShapeDraft.kind = s.kind || 'rect'
+  editShapeDraft.corner = s.corner || 'u0_v0'
+  editShapeDraft.radius_mm = s.radius_mm ?? 30
+  editShapeDraft.u_mm = s.u_mm ?? 0
+  editShapeDraft.v_mm = s.v_mm ?? 0
+  editShapeDraft.width_u_mm = s.width_u_mm ?? (Number(props.panel.thickness_mm) || 18)
+  editShapeDraft.height_v_mm = s.height_v_mm ?? 50
+  editShapeDraft.corner_radius_mm = s.corner_radius_mm ?? 0
+}
+
+async function submitEditSingleShape(cutout, sIdx) {
+  let updatedShape
+  if (editShapeDraft.kind === 'fillet') {
+    updatedShape = { kind: 'fillet', corner: editShapeDraft.corner, radius_mm: Number(editShapeDraft.radius_mm) }
+  } else if (editShapeDraft.kind === 'circle') {
+    updatedShape = {
+      kind: 'circle',
+      u_mm: Number(editShapeDraft.u_mm),
+      v_mm: Number(editShapeDraft.v_mm),
+      radius_mm: Number(editShapeDraft.radius_mm),
+    }
+  } else {
+    updatedShape = {
+      kind: 'rect',
+      u_mm: Number(editShapeDraft.u_mm),
+      v_mm: Number(editShapeDraft.v_mm),
+      width_u_mm: Number(editShapeDraft.width_u_mm),
+      height_v_mm: Number(editShapeDraft.height_v_mm),
+      corner_radius_mm: Number(editShapeDraft.corner_radius_mm) > 0 ? Number(editShapeDraft.corner_radius_mm) : null,
+    }
+  }
+  const shapes = cutout.shapes.map((item, idx) => (idx === sIdx ? updatedShape : item))
+  const ok = await tree.updateCutout(cutout, {
+    name: cutout.name,
+    face_number: cutout.face_number,
+    reference_edge: cutout.reference_edge,
+    preset: cutout.preset,
+    shapes,
+  })
+  if (ok) editingShapeKey.value = ''
 }
 
 function toggleShapesList(cutoutId) {
   openShapes[cutoutId] = !openShapes[cutoutId]
+}
+
+function startAddSingleShape(cutout) {
+  addingShapeFor.value = addingShapeFor.value === cutout.id ? '' : cutout.id
+  const last = cutout.shapes[cutout.shapes.length - 1]
+  if (last?.kind === 'rect') {
+    newShapeDraft.kind = 'rect'
+    newShapeDraft.u_mm = Number(((last.u_mm ?? 0) + (last.width_u_mm ?? 18) + 80).toFixed(1))
+    newShapeDraft.v_mm = last.v_mm ?? 0
+    newShapeDraft.width_u_mm = last.width_u_mm ?? (Number(props.panel.thickness_mm) || 18)
+    newShapeDraft.height_v_mm = last.height_v_mm ?? 50
+    newShapeDraft.corner_radius_mm = last.corner_radius_mm ?? 0
+  } else if (last?.kind === 'circle') {
+    newShapeDraft.kind = 'circle'
+    newShapeDraft.u_mm = Number(((last.u_mm ?? 50) + 100).toFixed(1))
+    newShapeDraft.v_mm = last.v_mm ?? 50
+    newShapeDraft.radius_mm = last.radius_mm ?? 30
+  } else {
+    newShapeDraft.kind = last?.kind || 'rect'
+    newShapeDraft.corner = 'u1_v0'
+    newShapeDraft.radius_mm = last?.radius_mm ?? 30
+  }
+}
+
+async function submitSingleShape(cutout) {
+  let shape
+  if (newShapeDraft.kind === 'fillet') {
+    shape = { kind: 'fillet', corner: newShapeDraft.corner, radius_mm: Number(newShapeDraft.radius_mm) }
+  } else if (newShapeDraft.kind === 'circle') {
+    shape = {
+      kind: 'circle',
+      u_mm: Number(newShapeDraft.u_mm),
+      v_mm: Number(newShapeDraft.v_mm),
+      radius_mm: Number(newShapeDraft.radius_mm),
+    }
+  } else {
+    shape = {
+      kind: 'rect',
+      u_mm: Number(newShapeDraft.u_mm),
+      v_mm: Number(newShapeDraft.v_mm),
+      width_u_mm: Number(newShapeDraft.width_u_mm),
+      height_v_mm: Number(newShapeDraft.height_v_mm),
+      corner_radius_mm: Number(newShapeDraft.corner_radius_mm) > 0 ? Number(newShapeDraft.corner_radius_mm) : null,
+    }
+  }
+  const ok = await tree.updateCutout(cutout, {
+    name: cutout.name,
+    face_number: cutout.face_number,
+    reference_edge: cutout.reference_edge,
+    preset: cutout.preset,
+    shapes: [...cutout.shapes, shape],
+  })
+  if (ok) addingShapeFor.value = ''
 }
 
 function removeSingleShape(cutout, shapeIndex) {
@@ -696,9 +1262,9 @@ function onShapeKeydown(event, cutout, sIdx) {
           class="button button-secondary button-xs"
           type="button"
           :disabled="isBusy"
-          @click="showAddForm = !showAddForm"
+          @click="toggleAddForm"
         >
-          {{ showAddForm ? 'Скрыть форму' : '+ Вырез' }}
+          {{ showAddForm && !isEditing ? 'Скрыть форму' : '+ Вырез' }}
         </button>
       </div>
     </div>
@@ -725,7 +1291,11 @@ function onShapeKeydown(event, cutout, sIdx) {
       </div>
     </div>
 
-    <form v-if="showAddForm" class="drilling-form cutout-form" @submit.prevent="submitAddForm">
+    <form v-if="showAddForm" class="drilling-form cutout-form" :class="{ 'is-editing-form': isEditing }" @submit.prevent="submitAddForm">
+      <div class="cutout-form-header">
+        <strong>{{ isEditing ? `Редактирование выреза: ${editingCutout?.name ?? ''}` : 'Новый сквозной вырез' }}</strong>
+        <button class="edge-batch-btn" type="button" title="Закрыть форму" @click="closeForm">×</button>
+      </div>
       <div class="drilling-form-grid">
         <label class="drilling-field drilling-field-wide">
           <span>Тип сквозного выреза (скругления / пазы / выпилы)</span>
@@ -793,15 +1363,25 @@ function onShapeKeydown(event, cutout, sIdx) {
           </label>
         </template>
 
-        <!-- Edge notch preset -->
-        <template v-else-if="form.preset === 'edge_notch'">
+        <!-- Grid slots & edge notch presets -->
+        <template v-else-if="form.preset === 'grid_slots' || form.preset === 'edge_notch'">
           <label class="drilling-field">
             <span>Ширина выпила вдоль грани, мм</span>
             <input v-model.number="form.width_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
           </label>
           <label class="drilling-field">
             <span>Глубина выпила от грани, мм</span>
-            <input v-model.number="form.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+            <div class="input-with-chip">
+              <input v-model.number="form.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" />
+              <button
+                class="edge-batch-btn"
+                type="button"
+                title="Установить ровно ½ размера панели (соединение вполдерева)"
+                @click="setHalfDepth"
+              >
+                ½
+              </button>
+            </div>
           </label>
           <label class="drilling-field">
             <span>Расположение вдоль грани</span>
@@ -809,9 +1389,21 @@ function onShapeKeydown(event, cutout, sIdx) {
               <option v-for="m in EDGE_POSITION_MODES" :key="m.id" :value="m.id">{{ m.label }}</option>
             </select>
           </label>
-          <label v-if="form.position_mode !== 'center'" class="drilling-field">
-            <span>Отступ вдоль грани, мм</span>
+          <label v-if="form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>{{ form.position_mode === 'step_row' ? 'Кол-во (0 = до конца)' : 'Количество пазов' }}</span>
+            <input v-model.number="form.count" class="text-input drilling-input" type="number" step="1" :min="form.position_mode === 'step_row' ? 0 : 1" max="100" />
+          </label>
+          <label v-if="form.position_mode === 'step_row'" class="drilling-field">
+            <span>Расстояние между пазами, мм</span>
+            <input v-model.number="form.step_mm" class="text-input drilling-input" type="number" step="1" min="1" />
+          </label>
+          <label v-if="form.position_mode !== 'center' && form.position_mode !== 'from_end'" class="drilling-field">
+            <span>Отступ от начала грани, мм</span>
             <input v-model.number="form.offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
+          </label>
+          <label v-if="form.position_mode === 'from_end' || form.position_mode === 'symmetric_pair' || form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>Отступ от конца грани, мм</span>
+            <input v-model.number="form.end_offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
           </label>
           <label class="drilling-field">
             <span>Скругление внутр. углов, мм</span>
@@ -861,9 +1453,21 @@ function onShapeKeydown(event, cutout, sIdx) {
               <option v-for="m in EDGE_POSITION_MODES" :key="m.id" :value="m.id">{{ m.label }}</option>
             </select>
           </label>
-          <label v-if="form.position_mode !== 'center'" class="drilling-field">
-            <span>Отступ вдоль грани, мм</span>
+          <label v-if="form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>{{ form.position_mode === 'step_row' ? 'Кол-во (0 = до конца)' : 'Количество пазов' }}</span>
+            <input v-model.number="form.count" class="text-input drilling-input" type="number" step="1" :min="form.position_mode === 'step_row' ? 0 : 1" max="100" />
+          </label>
+          <label v-if="form.position_mode === 'step_row'" class="drilling-field">
+            <span>Расстояние между пазами, мм</span>
+            <input v-model.number="form.step_mm" class="text-input drilling-input" type="number" step="1" min="1" />
+          </label>
+          <label v-if="form.position_mode !== 'center' && form.position_mode !== 'from_end'" class="drilling-field">
+            <span>Отступ от начала грани, мм</span>
             <input v-model.number="form.offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
+          </label>
+          <label v-if="form.position_mode === 'from_end' || form.position_mode === 'symmetric_pair' || form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>Отступ от конца грани, мм</span>
+            <input v-model.number="form.end_offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
           </label>
           <label class="drilling-field">
             <span>Скругление углов, мм</span>
@@ -887,9 +1491,21 @@ function onShapeKeydown(event, cutout, sIdx) {
               <option v-for="m in EDGE_POSITION_MODES" :key="m.id" :value="m.id">{{ m.label }}</option>
             </select>
           </label>
-          <label v-if="form.position_mode !== 'center'" class="drilling-field">
-            <span>Отступ центра вдоль грани, мм</span>
-            <input v-model.number="form.offset_mm" class="text-input drilling-input" type="number" step="1" min="1" />
+          <label v-if="form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>{{ form.position_mode === 'step_row' ? 'Кол-во (0 = до конца)' : 'Количество вырезов' }}</span>
+            <input v-model.number="form.count" class="text-input drilling-input" type="number" step="1" :min="form.position_mode === 'step_row' ? 0 : 1" max="100" />
+          </label>
+          <label v-if="form.position_mode === 'step_row'" class="drilling-field">
+            <span>Расстояние между вырезами, мм</span>
+            <input v-model.number="form.step_mm" class="text-input drilling-input" type="number" step="1" min="1" />
+          </label>
+          <label v-if="form.position_mode !== 'center' && form.position_mode !== 'from_end'" class="drilling-field">
+            <span>Отступ от начала грани, мм</span>
+            <input v-model.number="form.offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
+          </label>
+          <label v-if="form.position_mode === 'from_end' || form.position_mode === 'symmetric_pair' || form.position_mode === 'even_row' || form.position_mode === 'step_row'" class="drilling-field">
+            <span>Отступ от конца грани, мм</span>
+            <input v-model.number="form.end_offset_mm" class="text-input drilling-input" type="number" step="1" min="0" />
           </label>
         </template>
 
@@ -1035,14 +1651,24 @@ function onShapeKeydown(event, cutout, sIdx) {
           <div>
             Базовая грань чертежа: <strong class="preview-cutout-ref">{{ refEdgeShortLabel(form.reference_edge) }}</strong>
           </div>
-          <div>Фигур: <strong>{{ previewGeometry.shapes.length }}</strong></div>
-          <label class="drilling-check">
+          <div>
+            Фигур: <strong>{{ previewGeometry.shapes.length }}</strong>
+            <template v-if="previewGeometry.gapMm != null">
+              · между вырезами <strong>{{ tree.formatNumber(previewGeometry.gapMm) }} мм</strong>
+            </template>
+            <template v-if="form.position_mode === 'step_row' && Number(form.offset_mm) === 0 && Number(form.end_offset_mm) === 0">
+              · <em>симметрично от центра</em>
+            </template>
+          </div>
+          <label v-if="!isEditing" class="drilling-check">
             <input v-model="form.apply_immediately" type="checkbox" />
             <span>Сразу вырезать в SketchUp</span>
           </label>
           <div class="drilling-form-buttons">
-            <button class="button button-primary button-xs" type="submit" :disabled="isBusy">Добавить вырез</button>
-            <button class="button button-secondary button-xs" type="button" @click="showAddForm = false">Отмена</button>
+            <button class="button button-primary button-xs" type="submit" :disabled="isBusy">
+              {{ isEditing ? 'Сохранить изменения' : 'Добавить вырез' }}
+            </button>
+            <button class="button button-secondary button-xs" type="button" @click="closeForm">Отмена</button>
           </div>
         </div>
       </div>
@@ -1054,7 +1680,7 @@ function onShapeKeydown(event, cutout, sIdx) {
         :key="cutout.id"
         :data-object-id="cutout.id"
         class="drilling-item"
-        :class="{ applied: cutout.applied, current: tree.selectedObjectId === cutout.id }"
+        :class="{ applied: cutout.applied, current: tree.selectedObjectId === cutout.id, 'is-editing': editingCutoutId === cutout.id }"
       >
         <div
           class="drilling-item-main"
@@ -1104,6 +1730,17 @@ function onShapeKeydown(event, cutout, sIdx) {
             </div>
           </div>
           <div class="drilling-item-actions" @click.stop>
+            <button
+              class="edge-batch-btn"
+              :class="{ 'is-active-edit': editingCutoutId === cutout.id }"
+              type="button"
+              :disabled="isBusy"
+              title="Редактировать параметры выреза"
+              aria-label="Редактировать вырез"
+              @click="startEditCutout(cutout)"
+            >
+              ✎
+            </button>
             <button
               class="button button-xs"
               :class="cutout.applied ? 'button-secondary' : 'button-primary'"
@@ -1163,22 +1800,104 @@ function onShapeKeydown(event, cutout, sIdx) {
                   </span>
                 </td>
                 <td>{{ sIdx + 1 }}</td>
-                <td>{{ shapeKindLabel(shape.kind) }}</td>
-                <td class="numeric">{{ shapeSummaryText(shape, cutout.face_number) }}</td>
-                <td class="hole-del-col">
-                  <button
-                    class="edge-batch-btn edge-batch-clear"
-                    type="button"
-                    :disabled="isBusy"
-                    title="Удалить фигуру"
-                    @click.stop="removeSingleShape(cutout, sIdx)"
-                  >
-                    ×
-                  </button>
-                </td>
+                <template v-if="editingShapeKey === shapeSelectionId(cutout, sIdx)">
+                  <td colspan="3" @click.stop>
+                    <form class="add-hole-inline" @submit.prevent="submitEditSingleShape(cutout, sIdx)">
+                      <select v-model="editShapeDraft.kind" class="text-input drilling-select" style="width: 106px">
+                        <option value="rect">Прямоуг.</option>
+                        <option value="fillet">Скругл.</option>
+                        <option value="circle">Круг</option>
+                      </select>
+                      <template v-if="editShapeDraft.kind === 'fillet'">
+                        <select v-model="editShapeDraft.corner" class="text-input drilling-select" style="width: 92px">
+                          <option value="u0_v0">{{ cornerLabel('u0_v0', cutout.face_number) }}</option>
+                          <option value="u1_v0">{{ cornerLabel('u1_v0', cutout.face_number) }}</option>
+                          <option value="u0_v1">{{ cornerLabel('u0_v1', cutout.face_number) }}</option>
+                          <option value="u1_v1">{{ cornerLabel('u1_v1', cutout.face_number) }}</option>
+                        </select>
+                        <input v-model.number="editShapeDraft.radius_mm" class="text-input drilling-input" type="number" step="1" min="1" placeholder="R" title="Радиус R, мм" />
+                      </template>
+                      <template v-else-if="editShapeDraft.kind === 'circle'">
+                        <input v-model.number="editShapeDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="Центр U, мм" />
+                        <input v-model.number="editShapeDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="Центр V, мм" />
+                        <input v-model.number="editShapeDraft.radius_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="R" title="Радиус R, мм" />
+                      </template>
+                      <template v-else>
+                        <input v-model.number="editShapeDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="U, мм" />
+                        <input v-model.number="editShapeDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="V, мм" />
+                        <input v-model.number="editShapeDraft.width_u_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Ш(U)" title="Ширина по U, мм" />
+                        <input v-model.number="editShapeDraft.height_v_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="В(V)" title="Высота по V, мм" />
+                        <input v-model.number="editShapeDraft.corner_radius_mm" class="text-input drilling-input" type="number" step="0.5" min="0" placeholder="r" title="Скругление углов, мм" />
+                      </template>
+                      <button class="button button-primary button-xs" type="submit" :disabled="isBusy">OK</button>
+                      <button class="button button-secondary button-xs" type="button" @click="editingShapeKey = ''">×</button>
+                    </form>
+                  </td>
+                </template>
+                <template v-else>
+                  <td>{{ shapeKindLabel(shape.kind) }}</td>
+                  <td class="numeric">{{ shapeSummaryText(shape, cutout.face_number) }}</td>
+                  <td class="hole-del-col">
+                    <div class="shape-row-actions">
+                      <button
+                        class="edge-batch-btn"
+                        type="button"
+                        :disabled="isBusy"
+                        title="Редактировать фигуру"
+                        @click.stop="startEditSingleShape(cutout, sIdx)"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        class="edge-batch-btn edge-batch-clear"
+                        type="button"
+                        :disabled="isBusy"
+                        title="Удалить фигуру"
+                        @click.stop="removeSingleShape(cutout, sIdx)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </td>
+                </template>
               </tr>
             </tbody>
           </table>
+
+          <div class="holes-footer">
+            <form v-if="addingShapeFor === cutout.id" class="add-hole-inline" @submit.prevent="submitSingleShape(cutout)">
+              <select v-model="newShapeDraft.kind" class="text-input drilling-select" style="width: 112px">
+                <option value="rect">Прямоуг.</option>
+                <option value="fillet">Скругл.</option>
+                <option value="circle">Круг</option>
+              </select>
+              <template v-if="newShapeDraft.kind === 'fillet'">
+                <select v-model="newShapeDraft.corner" class="text-input drilling-select" style="width: 96px">
+                  <option value="u0_v0">{{ cornerLabel('u0_v0', cutout.face_number) }}</option>
+                  <option value="u1_v0">{{ cornerLabel('u1_v0', cutout.face_number) }}</option>
+                  <option value="u0_v1">{{ cornerLabel('u0_v1', cutout.face_number) }}</option>
+                  <option value="u1_v1">{{ cornerLabel('u1_v1', cutout.face_number) }}</option>
+                </select>
+                <input v-model.number="newShapeDraft.radius_mm" class="text-input drilling-input" type="number" step="1" min="1" placeholder="R" title="Радиус R, мм" />
+              </template>
+              <template v-else-if="newShapeDraft.kind === 'circle'">
+                <input v-model.number="newShapeDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="Центр U, мм" />
+                <input v-model.number="newShapeDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="Центр V, мм" />
+                <input v-model.number="newShapeDraft.radius_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="R" title="Радиус R, мм" />
+              </template>
+              <template v-else>
+                <input v-model.number="newShapeDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="U" title="U, мм" />
+                <input v-model.number="newShapeDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" placeholder="V" title="V, мм" />
+                <input v-model.number="newShapeDraft.width_u_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Ш(U)" title="Ширина по U, мм" />
+                <input v-model.number="newShapeDraft.height_v_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="В(V)" title="Высота по V, мм" />
+              </template>
+              <button class="button button-primary button-xs" type="submit" :disabled="isBusy">OK</button>
+              <button class="button button-secondary button-xs" type="button" @click="addingShapeFor = ''">×</button>
+            </form>
+            <button v-else class="button button-secondary button-xs" type="button" :disabled="isBusy" @click="startAddSingleShape(cutout)">
+              + Фигура
+            </button>
+          </div>
         </div>
       </li>
     </ul>

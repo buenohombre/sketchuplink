@@ -52,10 +52,28 @@ const anyApplied = computed(() => appliedCount.value > 0)
 const isBusy = computed(() => !!tree.busy || !!tree.panelBusy[props.panel.id])
 
 const showAddForm = ref(false)
+const editingDrillingId = ref('')
+const isEditing = computed(() => editingDrillingId.value !== '')
+const editingDrilling = computed(() =>
+  editingDrillingId.value ? drillings.value.find((d) => d.id === editingDrillingId.value) ?? null : null,
+)
+let suppressFormWatchers = false
+
 const openHoles = tree.openDrillingHoles
 const holeSelectionId = (drilling, hIdx) => `${drilling.id}:hole:${hIdx}`
 const addingHoleFor = ref('')
+const editingHoleKey = ref('')
+const editHoleDraft = reactive({ u_mm: 37, v_mm: 9, diameter_mm: 8, depth_mm: 12, kind: 'custom' })
 const newHoleDraft = reactive({ u_mm: 37, v_mm: 9, diameter_mm: 8, depth_mm: 12, kind: 'custom' })
+
+const HOLE_KINDS = [
+  { id: 'rastex_cam', label: 'Rastex чашка' },
+  { id: 'rastex_edge', label: 'Rastex ввод' },
+  { id: 'rastex_bolt', label: 'Rastex шток' },
+  { id: 'dowel', label: 'Шкант' },
+  { id: 'system32', label: 'Мастер 32' },
+  { id: 'custom', label: 'Отверстие' },
+]
 
 const form = reactive({
   preset: 'master32_rastex_dowel_edge',
@@ -149,6 +167,7 @@ function faceAxisHint(faceNumber) {
 watch(
   baseFaces,
   (b) => {
+    if (suppressFormWatchers) return
     if (form.reference_edge === 1 || form.reference_edge === 2) {
       form.reference_edge = b.h
     } else {
@@ -173,71 +192,50 @@ function isFaceAllowed(face) {
   return kind === 'any' || kind === face.kind
 }
 
-watch(
-  () => form.preset,
-  (presetId) => {
-    const p = PRESETS.find((item) => item.id === presetId)
-    if (!p) return
-    if (p.faceKind === 'edge' && !isEdgeFace.value) form.face_number = 3
-    if (p.faceKind === 'face' && !isFlatFace.value) form.face_number = 6
+function roundMm(value) {
+  return Number(Number(value).toFixed(3))
+}
 
-    form.diameter_mm = p.dia
-    form.depth_mm = p.depth
-    form.thickness_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
-    if (presetId === 'rastex15_cam') {
-      form.edge_offset_mm = 34
-      form.layout_mode = 'symmetric_ends'
-    } else if (presetId === 'master32_row') {
-      form.edge_offset_mm = 37
-      form.layout_mode = 'row_step32'
-    } else if (presetId === 'rastex15_bolt' || presetId === 'dowel_face' || presetId === 'master32_rastex_dowel_face') {
-      form.edge_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
-      form.dowel_depth_mm = 12
-      form.layout_mode = 'symmetric_ends'
-    } else if (presetId === 'master32_rastex_dowel_edge') {
-      form.dowel_depth_mm = 22
-      form.layout_mode = 'symmetric_ends'
-    } else if (presetId === 'custom') {
-      const dims = faceDims(form.face_number)
-      const midV = Number((dims.vMax / 2).toFixed(1))
-      form.custom_line = { start_u_mm: 0, start_v_mm: midV, end_u_mm: dims.uMax, end_v_mm: midV }
-      form.custom_holes = [
-        { u_mm: Math.min(37, Number((dims.uMax / 2).toFixed(1))), v_mm: midV, diameter_mm: 8, depth_mm: Math.min(12, dims.maxDepth), kind: 'custom' },
-      ]
-    }
-  },
-)
-
-// Client-side preview of the marking line & holes for immediate visual feedback.
-const previewGeometry = computed(() => {
+function buildGeometryForPreset(presetId) {
   const dims = faceDims(form.face_number)
-  if (form.preset === 'custom') {
+  if (presetId === 'custom') {
     return {
       ...dims,
-      line: { ...form.custom_line },
-      holes: form.custom_holes.map((h) => ({ ...h })),
+      line: {
+        start_u_mm: roundMm(form.custom_line.start_u_mm),
+        start_v_mm: roundMm(form.custom_line.start_v_mm),
+        end_u_mm: roundMm(form.custom_line.end_u_mm),
+        end_v_mm: roundMm(form.custom_line.end_v_mm),
+      },
+      holes: form.custom_holes.map((h) => ({
+        u_mm: roundMm(h.u_mm),
+        v_mm: roundMm(h.v_mm),
+        diameter_mm: roundMm(h.diameter_mm),
+        depth_mm: roundMm(h.depth_mm),
+        kind: h.kind || 'custom',
+      })),
     }
   }
 
   let span = dims.uMax
-  let line = { start_u_mm: 0, start_v_mm: dims.vMax / 2, end_u_mm: dims.uMax, end_v_mm: dims.vMax / 2 }
-  let pointAt = (s) => ({ u: s, v: form.thickness_offset_mm })
+  let line = { start_u_mm: 0, start_v_mm: roundMm(dims.vMax / 2), end_u_mm: roundMm(dims.uMax), end_v_mm: roundMm(dims.vMax / 2) }
+  let pointAt = (s) => ({ u: roundMm(s), v: roundMm(form.thickness_offset_mm) })
 
   if (isEdgeFace.value) {
-    const vc = Number(form.thickness_offset_mm) || dims.vMax / 2
+    const vc = roundMm(Number(form.thickness_offset_mm) || dims.vMax / 2)
     span = dims.uMax
-    line = { start_u_mm: 0, start_v_mm: vc, end_u_mm: dims.uMax, end_v_mm: vc }
-    pointAt = (s) => ({ u: s, v: vc })
+    line = { start_u_mm: 0, start_v_mm: vc, end_u_mm: roundMm(dims.uMax), end_v_mm: vc }
+    pointAt = (s) => ({ u: roundMm(s), v: vc })
   } else {
-    const off = Number(form.edge_offset_mm) || 34
+    const off = roundMm(Number(form.edge_offset_mm) || 34)
     if (form.reference_edge === baseFaces.value.h) {
       span = dims.uMax
-      line = { start_u_mm: 0, start_v_mm: off, end_u_mm: dims.uMax, end_v_mm: off }
-      pointAt = (s) => ({ u: s, v: off })
+      line = { start_u_mm: 0, start_v_mm: off, end_u_mm: roundMm(dims.uMax), end_v_mm: off }
+      pointAt = (s) => ({ u: roundMm(s), v: off })
     } else {
       span = dims.vMax
-      line = { start_u_mm: off, start_v_mm: 0, end_u_mm: off, end_v_mm: dims.vMax }
-      pointAt = (s) => ({ u: off, v: s })
+      line = { start_u_mm: off, start_v_mm: 0, end_u_mm: off, end_v_mm: roundMm(dims.vMax) }
+      pointAt = (s) => ({ u: off, v: roundMm(s) })
     }
   }
 
@@ -245,23 +243,27 @@ const previewGeometry = computed(() => {
   const endOff = Math.max(0, Number(form.end_offset_mm) || 0)
   const step = Math.max(1, Number(form.step_mm) || 32)
   const holes = []
+  const isPair = presetId === 'master32_rastex_dowel_edge' || presetId === 'master32_rastex_dowel_face'
 
-  if (isPairPreset.value) {
+  if (isPair) {
+    const rDia = roundMm(Number(form.diameter_mm) || (presetId === 'master32_rastex_dowel_edge' ? 8 : 5))
+    const rDepth = roundMm(Math.min(Number(form.depth_mm) || (presetId === 'master32_rastex_dowel_edge' ? 34 : 11.5), dims.maxDepth))
+    const dDia = roundMm(Number(form.dowel_diameter_mm) || 8)
+    const dDepth = roundMm(Math.min(Number(form.dowel_depth_mm) || (presetId === 'master32_rastex_dowel_edge' ? 22 : 12), dims.maxDepth))
+    const rKind = presetId === 'master32_rastex_dowel_edge' ? 'rastex_edge' : 'rastex_bolt'
+
+    const entries = []
     const s1 = startOff
     const s2 = startOff + step
     const e1 = span - endOff
     const e2 = e1 - step
     const addPair = (outer, inner) => {
-      const rDia = Number(form.diameter_mm) || 8
-      const dDia = Number(form.dowel_diameter_mm) || 8
-      const pOuter = pointAt(outer)
-      const pInner = pointAt(inner)
       if (form.rastex_first) {
-        holes.push({ u_mm: pOuter.u, v_mm: pOuter.v, diameter_mm: rDia, kind: 'rastex' })
-        holes.push({ u_mm: pInner.u, v_mm: pInner.v, diameter_mm: dDia, kind: 'dowel' })
+        entries.push({ s: outer, diameter_mm: rDia, depth_mm: rDepth, kind: rKind })
+        entries.push({ s: inner, diameter_mm: dDia, depth_mm: dDepth, kind: 'dowel' })
       } else {
-        holes.push({ u_mm: pOuter.u, v_mm: pOuter.v, diameter_mm: dDia, kind: 'dowel' })
-        holes.push({ u_mm: pInner.u, v_mm: pInner.v, diameter_mm: rDia, kind: 'rastex' })
+        entries.push({ s: outer, diameter_mm: dDia, depth_mm: dDepth, kind: 'dowel' })
+        entries.push({ s: inner, diameter_mm: rDia, depth_mm: rDepth, kind: rKind })
       }
     }
     if (s2 + 16 <= e2) {
@@ -270,8 +272,12 @@ const previewGeometry = computed(() => {
     } else if (s1 + step <= e1) {
       addPair(s1, s2)
     } else {
-      const mid = pointAt(span / 2)
-      holes.push({ u_mm: mid.u, v_mm: mid.v, diameter_mm: Number(form.diameter_mm) || 8, kind: 'rastex' })
+      entries.push({ s: span / 2, diameter_mm: rDia, depth_mm: rDepth, kind: rKind })
+    }
+    entries.sort((a, b) => a.s - b.s)
+    for (const item of entries) {
+      const pt = pointAt(item.s)
+      holes.push({ u_mm: pt.u, v_mm: pt.v, diameter_mm: item.diameter_mm, depth_mm: item.depth_mm, kind: item.kind })
     }
   } else {
     const positions = []
@@ -300,16 +306,80 @@ const previewGeometry = computed(() => {
         positions.push(span / 2)
       }
     }
-    const dia = Number(form.diameter_mm) || 8
-    const kind = form.preset.startsWith('rastex') ? 'rastex' : form.preset.startsWith('dowel') ? 'dowel' : 'system32'
+    if (positions.length === 0) positions.push(span / 2)
+
+    const dia = roundMm(Number(form.diameter_mm) || 8)
+    const depth = roundMm(Math.min(Number(form.depth_mm) || 12, dims.maxDepth))
+    const kind =
+      presetId === 'rastex15_cam'
+        ? 'rastex_cam'
+        : presetId === 'rastex15_edge'
+          ? 'rastex_edge'
+          : presetId === 'rastex15_bolt'
+            ? 'rastex_bolt'
+            : presetId.startsWith('dowel')
+              ? 'dowel'
+              : presetId === 'master32_row'
+                ? 'system32'
+                : 'custom'
     for (const s of positions) {
       const pt = pointAt(s)
-      holes.push({ u_mm: pt.u, v_mm: pt.v, diameter_mm: dia, kind })
+      holes.push({ u_mm: pt.u, v_mm: pt.v, diameter_mm: dia, depth_mm: depth, kind })
     }
   }
 
   return { ...dims, line, holes }
-})
+}
+
+watch(
+  () => form.preset,
+  (presetId, oldPresetId) => {
+    if (suppressFormWatchers) return
+    const p = PRESETS.find((item) => item.id === presetId)
+    if (!p) return
+    if (p.faceKind === 'edge' && !isEdgeFace.value) form.face_number = 3
+    if (p.faceKind === 'face' && !isFlatFace.value) form.face_number = 6
+
+    if (presetId === 'custom') {
+      if (oldPresetId && oldPresetId !== 'custom') {
+        const prev = buildGeometryForPreset(oldPresetId)
+        form.custom_line = { ...prev.line }
+        form.custom_holes = prev.holes.length
+          ? prev.holes.map((h) => ({ ...h }))
+          : [{ u_mm: Math.min(37, Number((prev.uMax / 2).toFixed(1))), v_mm: Number((prev.vMax / 2).toFixed(1)), diameter_mm: 8, depth_mm: Math.min(12, prev.maxDepth), kind: 'custom' }]
+      } else {
+        const dims = faceDims(form.face_number)
+        const midV = Number((dims.vMax / 2).toFixed(1))
+        form.custom_line = { start_u_mm: 0, start_v_mm: midV, end_u_mm: dims.uMax, end_v_mm: midV }
+        form.custom_holes = [
+          { u_mm: Math.min(37, Number((dims.uMax / 2).toFixed(1))), v_mm: midV, diameter_mm: 8, depth_mm: Math.min(12, dims.maxDepth), kind: 'custom' },
+        ]
+      }
+      return
+    }
+
+    form.diameter_mm = p.dia
+    form.depth_mm = p.depth
+    form.thickness_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
+    if (presetId === 'rastex15_cam') {
+      form.edge_offset_mm = 34
+      form.layout_mode = 'symmetric_ends'
+    } else if (presetId === 'master32_row') {
+      form.edge_offset_mm = 37
+      form.layout_mode = 'row_step32'
+    } else if (presetId === 'rastex15_bolt' || presetId === 'dowel_face' || presetId === 'master32_rastex_dowel_face') {
+      form.edge_offset_mm = Number((props.panel.thickness_mm / 2).toFixed(2))
+      form.dowel_depth_mm = 12
+      form.layout_mode = 'symmetric_ends'
+    } else if (presetId === 'master32_rastex_dowel_edge') {
+      form.dowel_depth_mm = 22
+      form.layout_mode = 'symmetric_ends'
+    }
+  },
+)
+
+// Client-side preview of the marking line & holes for immediate visual feedback.
+const previewGeometry = computed(() => buildGeometryForPreset(form.preset))
 
 const svgBox = computed(() => {
   const g = previewGeometry.value
@@ -409,7 +479,300 @@ function removeCustomHoleRow(index) {
   if (form.custom_holes.length > 1) form.custom_holes.splice(index, 1)
 }
 
+function toggleAddForm() {
+  if (showAddForm.value && !isEditing.value) {
+    closeForm()
+    return
+  }
+  editingDrillingId.value = ''
+  form.name = ''
+  showAddForm.value = true
+}
+
+function closeForm() {
+  showAddForm.value = false
+  editingDrillingId.value = ''
+  form.name = ''
+}
+
+const DRILLING_META_KEY = 'sketchupLink.drillingFormMeta'
+
+function readAllDrillingMeta() {
+  try {
+    return JSON.parse(localStorage.getItem(DRILLING_META_KEY) || '{}') || {}
+  } catch {
+    return {}
+  }
+}
+
+function loadDrillingFormMeta(drillingId) {
+  return readAllDrillingMeta()[drillingId] ?? null
+}
+
+function saveDrillingFormMeta(drillingId) {
+  if (!drillingId) return
+  try {
+    const all = readAllDrillingMeta()
+    all[drillingId] = {
+      preset: form.preset,
+      layout_mode: form.layout_mode,
+      start_offset_mm: Number(form.start_offset_mm) || 0,
+      end_offset_mm: Number(form.end_offset_mm) || 0,
+      step_mm: Number(form.step_mm) || 32,
+      count: Number(form.count) || 2,
+      rastex_first: Boolean(form.rastex_first),
+      diameter_mm: Number(form.diameter_mm) || 8,
+      depth_mm: Number(form.depth_mm) || 12,
+      dowel_diameter_mm: Number(form.dowel_diameter_mm) || 8,
+      dowel_depth_mm: Number(form.dowel_depth_mm) || 12,
+      thickness_offset_mm: Number(form.thickness_offset_mm) || Number((props.panel.thickness_mm / 2).toFixed(2)),
+      edge_offset_mm: Number(form.edge_offset_mm) || 34,
+      reference_edge: Number(form.reference_edge),
+    }
+    localStorage.setItem(DRILLING_META_KEY, JSON.stringify(all))
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function holesMatchGeometry(actualHoles, expectedHoles) {
+  if (actualHoles.length !== expectedHoles.length) return false
+  const sortHoles = (list) =>
+    [...list].sort((a, b) => (a.u_mm !== b.u_mm ? a.u_mm - b.u_mm : a.v_mm - b.v_mm))
+  const a = sortHoles(actualHoles)
+  const b = sortHoles(expectedHoles)
+  return a.every(
+    (h, idx) =>
+      Math.abs(h.u_mm - b[idx].u_mm) < 0.25 &&
+      Math.abs(h.v_mm - b[idx].v_mm) < 0.25 &&
+      Math.abs(h.diameter_mm - b[idx].diameter_mm) < 0.1 &&
+      Math.abs(h.depth_mm - b[idx].depth_mm) < 0.1 &&
+      (h.kind || 'custom') === (b[idx].kind || 'custom'),
+  )
+}
+
+function startEditDrilling(drilling) {
+  if (showAddForm.value && editingDrillingId.value === drilling.id) {
+    closeForm()
+    return
+  }
+
+  suppressFormWatchers = true
+  try {
+    editingDrillingId.value = drilling.id
+    form.face_number = drilling.face_number
+    form.name = drilling.name
+    form.custom_line = {
+      start_u_mm: drilling.line?.start_u_mm ?? 0,
+      start_v_mm: drilling.line?.start_v_mm ?? 0,
+      end_u_mm: drilling.line?.end_u_mm ?? 0,
+      end_v_mm: drilling.line?.end_v_mm ?? 0,
+    }
+    const holes = drilling.holes || []
+    form.custom_holes = (
+      holes.length
+        ? holes
+        : [{ u_mm: 37, v_mm: 9, diameter_mm: 8, depth_mm: 12, kind: 'custom' }]
+    ).map((h) => ({
+      u_mm: h.u_mm,
+      v_mm: h.v_mm,
+      diameter_mm: h.diameter_mm,
+      depth_mm: h.depth_mm,
+      kind: h.kind || 'custom',
+    }))
+
+    const dims = faceDims(drilling.face_number)
+    const isEdge = drilling.face_number >= 1 && drilling.face_number <= 4
+    const presetInfo = PRESETS.find((p) => p.id === drilling.preset)
+    const knownPreset =
+      presetInfo &&
+      presetInfo.id !== 'custom' &&
+      (presetInfo.faceKind === 'any' || (presetInfo.faceKind === 'edge' ? isEdge : !isEdge))
+        ? presetInfo.id
+        : 'custom'
+    const savedMeta = loadDrillingFormMeta(drilling.id)
+
+    let resolvedPreset = 'custom'
+    if (knownPreset !== 'custom' && holes.length > 0 && drilling.line) {
+      const line = drilling.line
+      const horiz = Math.abs(line.start_v_mm - line.end_v_mm) < 0.05
+      const vert = Math.abs(line.start_u_mm - line.end_u_mm) < 0.05
+
+      let axisOk = false
+      let span = dims.uMax
+      let mapped = []
+
+      if (isEdge && horiz && holes.every((h) => Math.abs(h.v_mm - line.start_v_mm) < 0.15)) {
+        axisOk = true
+        form.thickness_offset_mm = Number(line.start_v_mm.toFixed(2))
+        span = dims.uMax
+        mapped = holes.map((h) => ({ s: h.u_mm, diameter_mm: h.diameter_mm, depth_mm: h.depth_mm, kind: h.kind || 'custom' }))
+      } else if (!isEdge && horiz && holes.every((h) => Math.abs(h.v_mm - line.start_v_mm) < 0.15)) {
+        axisOk = true
+        form.reference_edge = baseFaces.value.h
+        form.edge_offset_mm = Number(line.start_v_mm.toFixed(2))
+        span = dims.uMax
+        mapped = holes.map((h) => ({ s: h.u_mm, diameter_mm: h.diameter_mm, depth_mm: h.depth_mm, kind: h.kind || 'custom' }))
+      } else if (!isEdge && vert && holes.every((h) => Math.abs(h.u_mm - line.start_u_mm) < 0.15)) {
+        axisOk = true
+        form.reference_edge = baseFaces.value.w
+        form.edge_offset_mm = Number(line.start_u_mm.toFixed(2))
+        span = dims.vMax
+        mapped = holes.map((h) => ({ s: h.v_mm, diameter_mm: h.diameter_mm, depth_mm: h.depth_mm, kind: h.kind || 'custom' }))
+      }
+
+      if (axisOk) {
+        mapped.sort((a, b) => a.s - b.s)
+        const isPair = knownPreset === 'master32_rastex_dowel_edge' || knownPreset === 'master32_rastex_dowel_face'
+
+        if (isPair) {
+          const rastexHole = mapped.find((h) => h.kind === 'rastex_edge' || h.kind === 'rastex_bolt')
+          const dowelHole = mapped.find((h) => h.kind === 'dowel')
+          if (rastexHole) {
+            form.diameter_mm = Number(rastexHole.diameter_mm.toFixed(2))
+            form.depth_mm = Number(rastexHole.depth_mm.toFixed(2))
+            if (dowelHole) {
+              form.dowel_diameter_mm = Number(dowelHole.diameter_mm.toFixed(2))
+              form.dowel_depth_mm = Number(dowelHole.depth_mm.toFixed(2))
+            }
+            if (mapped.length === 4) {
+              form.start_offset_mm = Number(Math.max(0, mapped[0].s).toFixed(2))
+              form.end_offset_mm = Number(Math.max(0, span - mapped[3].s).toFixed(2))
+              form.step_mm = Number(Math.max(1, mapped[1].s - mapped[0].s).toFixed(2))
+              form.rastex_first = mapped[0].kind !== 'dowel'
+            } else if (mapped.length === 2) {
+              form.start_offset_mm = Number(Math.max(0, mapped[0].s).toFixed(2))
+              form.step_mm = Number(Math.max(1, mapped[1].s - mapped[0].s).toFixed(2))
+              form.end_offset_mm = savedMeta?.end_offset_mm ?? form.start_offset_mm
+              form.rastex_first = mapped[0].kind !== 'dowel'
+            } else if (mapped.length === 1) {
+              form.start_offset_mm = savedMeta?.start_offset_mm ?? 37
+              form.end_offset_mm = savedMeta?.end_offset_mm ?? 37
+              form.step_mm = savedMeta?.step_mm ?? 32
+              form.rastex_first = savedMeta?.rastex_first ?? true
+            }
+            if (holesMatchGeometry(holes, buildGeometryForPreset(knownPreset).holes)) {
+              resolvedPreset = knownPreset
+            }
+          }
+        } else {
+          const first = mapped[0]
+          const last = mapped[mapped.length - 1]
+          const uniform = mapped.every(
+            (m) =>
+              Math.abs(m.diameter_mm - first.diameter_mm) < 0.05 &&
+              Math.abs(m.depth_mm - first.depth_mm) < 0.05 &&
+              m.kind === first.kind,
+          )
+          if (uniform) {
+            form.diameter_mm = Number(first.diameter_mm.toFixed(2))
+            form.depth_mm = Number(first.depth_mm.toFixed(2))
+            const startOff = Number(Math.max(0, first.s).toFixed(2))
+            const endOff = Number(Math.max(0, span - last.s).toFixed(2))
+
+            // 1. Try saved metadata first if it reproduces the exact holes
+            let matched = false
+            if (savedMeta && savedMeta.preset === knownPreset) {
+              form.layout_mode = savedMeta.layout_mode || 'symmetric_ends'
+              form.start_offset_mm = savedMeta.start_offset_mm ?? startOff
+              form.end_offset_mm = savedMeta.end_offset_mm ?? endOff
+              form.step_mm = savedMeta.step_mm ?? 32
+              form.count = savedMeta.count ?? mapped.length
+              if (holesMatchGeometry(holes, buildGeometryForPreset(knownPreset).holes)) {
+                matched = true
+              }
+            }
+
+            // 2. Infer layout mode from hole geometry
+            if (!matched) {
+              form.start_offset_mm = startOff
+              form.end_offset_mm = endOff
+              form.count = mapped.length
+              const step = mapped.length >= 2 ? Number(Math.max(1, mapped[1].s - mapped[0].s).toFixed(2)) : 32
+              const equalStep = mapped.length >= 2 && mapped.every((m, idx) =>
+                idx === 0 || Math.abs((m.s - mapped[idx - 1].s) - step) < 0.2,
+              )
+
+              const candidates = []
+              if (mapped.length === 1) {
+                candidates.push({ layout_mode: 'from_start', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: 32, count: 1 })
+                candidates.push({ layout_mode: 'symmetric_ends', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: 32, count: 1 })
+              } else if (mapped.length === 2) {
+                if (knownPreset === 'master32_row') {
+                  candidates.push({ layout_mode: 'row_step32', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: 2 })
+                  candidates.push({ layout_mode: 'from_start', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: 2 })
+                }
+                candidates.push({ layout_mode: 'symmetric_ends', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: 32, count: 2 })
+              } else if (mapped.length === 3) {
+                candidates.push({ layout_mode: 'symmetric_with_middle', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: 32, count: 3 })
+                if (equalStep) {
+                  candidates.push({ layout_mode: 'row_step32', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: 3 })
+                  candidates.push({ layout_mode: 'from_start', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: 3 })
+                }
+              } else if (equalStep) {
+                candidates.push({ layout_mode: 'row_step32', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: mapped.length })
+                candidates.push({ layout_mode: 'from_start', start_offset_mm: startOff, end_offset_mm: endOff, step_mm: step, count: mapped.length })
+              }
+
+              for (const cand of candidates) {
+                form.layout_mode = cand.layout_mode
+                form.start_offset_mm = cand.start_offset_mm
+                form.end_offset_mm = cand.end_offset_mm
+                form.step_mm = cand.step_mm
+                form.count = cand.count
+                if (holesMatchGeometry(holes, buildGeometryForPreset(knownPreset).holes)) {
+                  matched = true
+                  break
+                }
+              }
+            }
+
+            if (matched) {
+              resolvedPreset = knownPreset
+            }
+          }
+        }
+      }
+    }
+
+    form.preset = resolvedPreset
+    showAddForm.value = true
+  } finally {
+    suppressFormWatchers = false
+  }
+}
+
 async function submitAddForm() {
+  if (isEditing.value && editingDrilling.value) {
+    const geom = previewGeometry.value
+    const editedId = editingDrilling.value.id
+    const ok = await tree.updateDrilling(editingDrilling.value, {
+      name: form.name.trim() || editingDrilling.value.name,
+      face_number: Number(form.face_number),
+      preset: form.preset,
+      line: {
+        start_u_mm: Number(geom.line.start_u_mm),
+        start_v_mm: Number(geom.line.start_v_mm),
+        end_u_mm: Number(geom.line.end_u_mm),
+        end_v_mm: Number(geom.line.end_v_mm),
+      },
+      holes: geom.holes.map((h) => ({
+        u_mm: Number(h.u_mm),
+        v_mm: Number(h.v_mm),
+        diameter_mm: Number(h.diameter_mm),
+        depth_mm: Number(h.depth_mm),
+        kind: h.kind || 'custom',
+      })),
+      reference_edge: isFlatFace.value && form.preset !== 'custom' ? Number(form.reference_edge) : null,
+      edge_offset_mm: isFlatFace.value && form.preset !== 'custom' ? Number(form.edge_offset_mm) : null,
+    })
+    if (ok) {
+      saveDrillingFormMeta(editedId)
+      closeForm()
+    }
+    return
+  }
+
   const payload = {
     panel_id: props.panel.id,
     face_number: Number(form.face_number),
@@ -456,11 +819,50 @@ async function submitAddForm() {
     }
   }
 
+  const existingIds = new Set(drillings.value.map((d) => d.id))
   const ok = await tree.createDrilling(props.panel, payload)
   if (ok) {
-    form.name = ''
-    showAddForm.value = false
+    const added = drillings.value.find((d) => !existingIds.has(d.id) && d.face_number === Number(form.face_number))
+    if (added) saveDrillingFormMeta(added.id)
+    closeForm()
   }
+}
+
+function startEditSingleHole(drilling, hIdx) {
+  const key = holeSelectionId(drilling, hIdx)
+  if (editingHoleKey.value === key) {
+    editingHoleKey.value = ''
+    return
+  }
+  const h = drilling.holes[hIdx]
+  if (!h) return
+  editingHoleKey.value = key
+  editHoleDraft.u_mm = h.u_mm
+  editHoleDraft.v_mm = h.v_mm
+  editHoleDraft.diameter_mm = h.diameter_mm
+  editHoleDraft.depth_mm = h.depth_mm
+  editHoleDraft.kind = h.kind || 'custom'
+}
+
+async function submitEditSingleHole(drilling, hIdx) {
+  const updatedHole = {
+    u_mm: Number(editHoleDraft.u_mm),
+    v_mm: Number(editHoleDraft.v_mm),
+    diameter_mm: Number(editHoleDraft.diameter_mm),
+    depth_mm: Number(editHoleDraft.depth_mm),
+    kind: editHoleDraft.kind || 'custom',
+  }
+  const holes = drilling.holes.map((item, idx) => (idx === hIdx ? updatedHole : item))
+  const ok = await tree.updateDrilling(drilling, {
+    name: drilling.name,
+    face_number: drilling.face_number,
+    preset: drilling.preset,
+    line: drilling.line,
+    holes,
+    reference_edge: drilling.reference_edge ?? null,
+    edge_offset_mm: drilling.edge_offset_mm ?? null,
+  })
+  if (ok) editingHoleKey.value = ''
 }
 
 function toggleHolesList(drillingId) {
@@ -527,6 +929,7 @@ function focusAndSelect(objectId) {
 }
 
 function onHoleKeydown(event, drilling, hIdx) {
+  if (event.target?.closest?.('input, select, textarea, button')) return
   const count = drilling.holes.length
   if (count === 0) return
 
@@ -551,6 +954,7 @@ function onHoleKeydown(event, drilling, hIdx) {
 }
 
 function onDrillingKeydown(event, dIdx) {
+  if (event.target?.closest?.('input, select, textarea, button')) return
   const list = drillings.value
   if (list.length === 0) return
 
@@ -629,9 +1033,9 @@ const holeKindLabel = (kind) => {
           class="button button-secondary button-xs"
           type="button"
           :disabled="isBusy"
-          @click="showAddForm = !showAddForm"
+          @click="toggleAddForm"
         >
-          {{ showAddForm ? 'Скрыть форму' : '+ Присадка' }}
+          {{ showAddForm && !isEditing ? 'Скрыть форму' : '+ Присадка' }}
         </button>
       </div>
     </div>
@@ -658,7 +1062,11 @@ const holeKindLabel = (kind) => {
       </div>
     </div>
 
-    <form v-if="showAddForm" class="drilling-form" @submit.prevent="submitAddForm">
+    <form v-if="showAddForm" class="drilling-form" :class="{ 'is-editing-form': isEditing }" @submit.prevent="submitAddForm">
+      <div class="cutout-form-header">
+        <strong>{{ isEditing ? `Редактирование присадки: ${editingDrilling?.name ?? ''}` : 'Новая присадка' }}</strong>
+        <button class="edge-batch-btn" type="button" title="Закрыть форму" @click="closeForm">×</button>
+      </div>
       <div class="drilling-form-grid">
         <label class="drilling-field drilling-field-wide">
           <span>Шаблон присадки (Мастер 32 / Rastex 15 / Шканты)</span>
@@ -762,7 +1170,7 @@ const holeKindLabel = (kind) => {
             </label>
           </template>
 
-          <label v-if="form.preset === 'rastex15_cam'" class="drilling-check drilling-field-wide">
+          <label v-if="!isEditing && form.preset === 'rastex15_cam'" class="drilling-check drilling-field-wide">
             <input v-model="form.create_paired_edge_drilling" type="checkbox" />
             <span>Также создать торцевую присадку ввода штока Ø8×34 на грани {{ refEdgeShortLabel(pairedEdgeTargetNumber) }}</span>
           </label>
@@ -891,13 +1299,15 @@ const holeKindLabel = (kind) => {
             (отступ {{ tree.formatNumber(Number(form.edge_offset_mm) || 0) }} мм)
           </div>
           <div>Отверстий: <strong>{{ previewGeometry.holes.length }}</strong></div>
-          <label class="drilling-check">
+          <label v-if="!isEditing" class="drilling-check">
             <input v-model="form.apply_immediately" type="checkbox" />
             <span>Сразу прорезать в SketchUp</span>
           </label>
           <div class="drilling-form-buttons">
-            <button class="button button-primary button-xs" type="submit" :disabled="isBusy">Добавить присадку</button>
-            <button class="button button-secondary button-xs" type="button" @click="showAddForm = false">Отмена</button>
+            <button class="button button-primary button-xs" type="submit" :disabled="isBusy">
+              {{ isEditing ? 'Сохранить изменения' : 'Добавить присадку' }}
+            </button>
+            <button class="button button-secondary button-xs" type="button" @click="closeForm">Отмена</button>
           </div>
         </div>
       </div>
@@ -909,7 +1319,7 @@ const holeKindLabel = (kind) => {
         :key="drilling.id"
         :data-object-id="drilling.id"
         class="drilling-item"
-        :class="{ applied: drilling.applied, current: tree.selectedObjectId === drilling.id }"
+        :class="{ applied: drilling.applied, current: tree.selectedObjectId === drilling.id, 'is-editing': editingDrillingId === drilling.id }"
       >
         <div
           class="drilling-item-main"
@@ -962,6 +1372,17 @@ const holeKindLabel = (kind) => {
             </div>
           </div>
           <div class="drilling-item-actions" @click.stop>
+            <button
+              class="edge-batch-btn"
+              :class="{ 'is-active-edit': editingDrillingId === drilling.id }"
+              type="button"
+              :disabled="isBusy"
+              title="Редактировать параметры присадки"
+              aria-label="Редактировать присадку"
+              @click="startEditDrilling(drilling)"
+            >
+              ✎
+            </button>
             <button
               class="button button-xs"
               :class="drilling.applied ? 'button-secondary' : 'button-primary'"
@@ -1028,22 +1449,50 @@ const holeKindLabel = (kind) => {
                   </span>
                 </td>
                 <td>{{ hIdx + 1 }}</td>
-                <td class="numeric">{{ tree.formatNumber(hole.u_mm) }}</td>
-                <td class="numeric">{{ tree.formatNumber(hole.v_mm) }}</td>
-                <td class="numeric">Ø{{ tree.formatNumber(hole.diameter_mm) }}</td>
-                <td class="numeric">{{ tree.formatNumber(hole.depth_mm) }}</td>
-                <td>{{ holeKindLabel(hole.kind) }}</td>
-                <td class="hole-del-col">
-                  <button
-                    class="edge-batch-btn edge-batch-clear"
-                    type="button"
-                    :disabled="isBusy"
-                    title="Удалить отверстие"
-                    @click.stop="removeSingleHole(drilling, hIdx)"
-                  >
-                    ×
-                  </button>
-                </td>
+                <template v-if="editingHoleKey === holeSelectionId(drilling, hIdx)">
+                  <td colspan="6" @click.stop>
+                    <form class="add-hole-inline" @submit.prevent="submitEditSingleHole(drilling, hIdx)">
+                      <input v-model.number="editHoleDraft.u_mm" class="text-input drilling-input" type="number" step="0.5" :placeholder="`U (${faceAxisHint(drilling.face_number).uBase})`" :title="faceAxisHint(drilling.face_number).u" />
+                      <input v-model.number="editHoleDraft.v_mm" class="text-input drilling-input" type="number" step="0.5" :placeholder="`V (${faceAxisHint(drilling.face_number).vBase})`" :title="faceAxisHint(drilling.face_number).v" />
+                      <input v-model.number="editHoleDraft.diameter_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Ø" title="Ø, мм" />
+                      <input v-model.number="editHoleDraft.depth_mm" class="text-input drilling-input" type="number" step="0.5" min="1" placeholder="Глуб." title="Глубина, мм" />
+                      <select v-model="editHoleDraft.kind" class="text-input drilling-select" style="width: 112px" title="Тип отверстия">
+                        <option v-for="k in HOLE_KINDS" :key="k.id" :value="k.id">{{ k.label }}</option>
+                      </select>
+                      <button class="button button-primary button-xs" type="submit" :disabled="isBusy">OK</button>
+                      <button class="button button-secondary button-xs" type="button" @click="editingHoleKey = ''">×</button>
+                    </form>
+                  </td>
+                </template>
+                <template v-else>
+                  <td class="numeric">{{ tree.formatNumber(hole.u_mm) }}</td>
+                  <td class="numeric">{{ tree.formatNumber(hole.v_mm) }}</td>
+                  <td class="numeric">Ø{{ tree.formatNumber(hole.diameter_mm) }}</td>
+                  <td class="numeric">{{ tree.formatNumber(hole.depth_mm) }}</td>
+                  <td>{{ holeKindLabel(hole.kind) }}</td>
+                  <td class="hole-del-col">
+                    <div class="shape-row-actions">
+                      <button
+                        class="edge-batch-btn"
+                        type="button"
+                        :disabled="isBusy"
+                        title="Редактировать отверстие"
+                        @click.stop="startEditSingleHole(drilling, hIdx)"
+                      >
+                        ✎
+                      </button>
+                      <button
+                        class="edge-batch-btn edge-batch-clear"
+                        type="button"
+                        :disabled="isBusy"
+                        title="Удалить отверстие"
+                        @click.stop="removeSingleHole(drilling, hIdx)"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </td>
+                </template>
               </tr>
             </tbody>
           </table>
