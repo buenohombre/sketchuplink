@@ -55,6 +55,7 @@ param(
     [string]$PropertiesJson,
     [string]$BatchJson,
     [string]$BatchFile,
+    [switch]$Stdin,
 
     # Connection settings
     [string]$BridgeHost = "127.0.0.1",
@@ -249,12 +250,11 @@ function Invoke-LoadProjectInSession {
     })
 }
 
-function Read-RedirectedStdin {
-    if ([Console]::IsInputRedirected) {
-        $text = [Console]::In.ReadToEnd()
-        if (-not [string]::IsNullOrWhiteSpace($text)) {
-            return $text
-        }
+function Read-ExplicitStdin {
+    if (-not $Stdin) { return $null }
+    $text = [Console]::In.ReadToEnd()
+    if (-not [string]::IsNullOrWhiteSpace($text)) {
+        return $text
     }
     return $null
 }
@@ -347,9 +347,9 @@ switch ($Action) {
     }
 
     "add-panel" {
-        $w = if ($null -ne $WidthMm) { $WidthMm.Value } else { 600 }
-        $h = if ($null -ne $HeightMm) { $HeightMm.Value } else { 400 }
-        $t = if ($null -ne $ThicknessMm) { $ThicknessMm.Value } else { 18 }
+        $w = if ($null -ne $WidthMm) { [int]$WidthMm } else { 600 }
+        $h = if ($null -ne $HeightMm) { [int]$HeightMm } else { 400 }
+        $t = if ($null -ne $ThicknessMm) { [int]$ThicknessMm } else { 18 }
 
         $hasProject = (-not [string]::IsNullOrWhiteSpace($Project)) -or (-not [string]::IsNullOrWhiteSpace($ProjectId))
         if ($hasProject) {
@@ -423,9 +423,9 @@ switch ($Action) {
                 # Apply explicit coordinates if provided
                 if ($null -ne $newPanel -and (($null -ne $XMm) -or ($null -ne $YMm) -or ($null -ne $ZMm))) {
                     $props = [ordered]@{}
-                    if ($null -ne $XMm) { $props["x_mm"] = $XMm.Value }
-                    if ($null -ne $YMm) { $props["y_mm"] = $YMm.Value }
-                    if ($null -ne $ZMm) { $props["z_mm"] = $ZMm.Value }
+                    if ($null -ne $XMm) { $props["x_mm"] = [int]$XMm }
+                    if ($null -ne $YMm) { $props["y_mm"] = [int]$YMm }
+                    if ($null -ne $ZMm) { $props["z_mm"] = [int]$ZMm }
                     $updResp = Send-BridgeRequest ([ordered]@{
                         command       = "update_object"
                         session_token = $token
@@ -455,9 +455,9 @@ switch ($Action) {
                     height_mm     = $h
                     thickness_mm  = $t
                 }
-                if ($null -ne $XMm) { $req["x_mm"] = $XMm.Value }
-                if ($null -ne $YMm) { $req["y_mm"] = $YMm.Value }
-                if ($null -ne $ZMm) { $req["z_mm"] = $ZMm.Value }
+                if ($null -ne $XMm) { $req["x_mm"] = [int]$XMm }
+                if ($null -ne $YMm) { $req["y_mm"] = [int]$YMm }
+                if ($null -ne $ZMm) { $req["z_mm"] = [int]$ZMm }
                 if (-not [string]::IsNullOrWhiteSpace($ContainerId)) { $req["container_id"] = $ContainerId }
                 Send-BridgeRequest $req
             }
@@ -468,18 +468,18 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Id)) { throw "-Id is required for action 'update'." }
         $props = [ordered]@{}
         if ([string]::IsNullOrWhiteSpace($PropertiesJson)) {
-            $PropertiesJson = Read-RedirectedStdin
+            $PropertiesJson = Read-ExplicitStdin
         }
         if (-not [string]::IsNullOrWhiteSpace($PropertiesJson)) {
             $parsed = Convert-PsObjectToHashtable ($PropertiesJson | ConvertFrom-Json)
             foreach ($k in $parsed.Keys) { $props[$k] = $parsed[$k] }
         }
-        if ($null -ne $WidthMm)     { $props["width_mm"] = $WidthMm.Value }
-        if ($null -ne $HeightMm)    { $props["height_mm"] = $HeightMm.Value }
-        if ($null -ne $ThicknessMm) { $props["thickness_mm"] = $ThicknessMm.Value }
-        if ($null -ne $XMm)         { $props["x_mm"] = $XMm.Value }
-        if ($null -ne $YMm)         { $props["y_mm"] = $YMm.Value }
-        if ($null -ne $ZMm)         { $props["z_mm"] = $ZMm.Value }
+        if ($null -ne $WidthMm)     { $props["width_mm"] = [int]$WidthMm }
+        if ($null -ne $HeightMm)    { $props["height_mm"] = [int]$HeightMm }
+        if ($null -ne $ThicknessMm) { $props["thickness_mm"] = [int]$ThicknessMm }
+        if ($null -ne $XMm)         { $props["x_mm"] = [int]$XMm }
+        if ($null -ne $YMm)         { $props["y_mm"] = [int]$YMm }
+        if ($null -ne $ZMm)         { $props["z_mm"] = [int]$ZMm }
         if (-not [string]::IsNullOrWhiteSpace($Name))  { $props["name"] = $Name }
         if (-not [string]::IsNullOrWhiteSpace($Color)) { $props["color"] = $Color }
         if ($props.Count -eq 0) { throw "Specify at least one property (-WidthMm/-HeightMm/-ThicknessMm/-XMm/-YMm/-ZMm/-Name/-Color or -PropertiesJson)." }
@@ -560,7 +560,7 @@ switch ($Action) {
                 session_token = $token
                 id            = $Id
             }
-            if ($null -ne $Visible) { $req["visible"] = $Visible.Value }
+            if ($null -ne $Visible) { $req["visible"] = [bool]$Visible }
             Send-BridgeRequest $req
         }
     }
@@ -602,7 +602,7 @@ switch ($Action) {
         if ([string]::IsNullOrWhiteSpace($Command)) { throw "-Command is required for action 'raw'." }
         $extra = [ordered]@{}
         if ([string]::IsNullOrWhiteSpace($ParamsJson)) {
-            $ParamsJson = Read-RedirectedStdin
+            $ParamsJson = Read-ExplicitStdin
         }
         if (-not [string]::IsNullOrWhiteSpace($ParamsJson)) {
             $parsed = Convert-PsObjectToHashtable ($ParamsJson | ConvertFrom-Json)
@@ -627,10 +627,10 @@ switch ($Action) {
             $rawJson = Get-Content -Path $BatchFile -Raw -Encoding UTF8
         }
         if ([string]::IsNullOrWhiteSpace($rawJson)) {
-            $rawJson = Read-RedirectedStdin
+            $rawJson = Read-ExplicitStdin
         }
         if ([string]::IsNullOrWhiteSpace($rawJson)) {
-            throw "Specify -BatchJson '[...]', -BatchFile <path>, or pipe JSON via stdin for action 'batch'."
+            throw "Specify -BatchJson '[...]', -BatchFile <path>, or pass -Stdin with piped JSON for action 'batch'."
         }
         $parsed = $rawJson | ConvertFrom-Json
         $parsedItems = if ($parsed -is [System.Array]) { $parsed } else { @($parsed) }

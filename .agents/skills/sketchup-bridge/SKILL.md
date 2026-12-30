@@ -54,7 +54,7 @@ Run [bridge.ps1](./scripts/bridge.ps1) with `-Action`:
   ```powershell
   powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action update -Id "panel-..." -WidthMm 800 -XMm 100 -YMm 0 -ZMm 0
   powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action update -Id "panel-container-..." -Name "Столешница" -Color "#D99B52"
-  '{"faces":[{"number":1,"edge_mm":2},{"number":2,"edge_mm":0.4}]}' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action update -Id "panel-..."
+  '{"faces":[{"number":1,"edge_mm":2},{"number":2,"edge_mm":0.4}]}' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action update -Id "panel-..." -Stdin
   ```
 
 - **Rotate a panel in place (`-Axis x|y|z`, default `-AngleDeg 90`):**
@@ -87,14 +87,14 @@ Run [bridge.ps1](./scripts/bridge.ps1) with `-Action`:
   powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action unload-project -Project "test"
   ```
 
-- **Run any raw bridge command** (auto-injects `session_token`; pipe JSON params via stdin to avoid Windows PowerShell `powershell -File` quote-stripping):
+- **Run any raw bridge command** (auto-injects `session_token`; pipe JSON params via `-Stdin` to avoid Windows PowerShell `powershell -File` quote-stripping):
   ```powershell
-  '{"panels":[{"width_mm":500,"height_mm":300,"thickness_mm":18,"x_mm":0,"y_mm":0,"z_mm":0}]}' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action raw -Command "add_panels_batch"
+  '{"panels":[{"width_mm":500,"height_mm":300,"thickness_mm":18,"x_mm":0,"y_mm":0,"z_mm":0}]}' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action raw -Command "add_panels_batch" -Stdin
   ```
 
-- **Run a batch of commands inside one session** (pipe JSON array via stdin, or pass `-BatchFile <path>`):
+- **Run a batch of commands inside one session** (pipe JSON array with `-Stdin`, or pass `-BatchFile <path>`):
   ```powershell
-  '[{"command":"list_objects"},{"command":"get_selected_panel_container"}]' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action batch
+  '[{"command":"list_objects"},{"command":"get_selected_panel_container"}]' | powershell -NoProfile -ExecutionPolicy Bypass -File ".agents/skills/sketchup-bridge/scripts/bridge.ps1" -Action batch -Stdin
   ```
 
 ## Full Protocol & Command Reference
