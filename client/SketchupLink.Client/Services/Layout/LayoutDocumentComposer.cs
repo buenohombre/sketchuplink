@@ -10,8 +10,8 @@ namespace SketchupLink.Client.Services.Layout;
 /// </summary>
 public sealed class LayoutDocumentComposer
 {
-    private static readonly string[] SpecHeaders = ["Поз.", "Контейнер", "Готовый, мм", "Распил, мм", "Кромка", "Отв.", "Кол-во"];
-    private static readonly double[] SpecBaseWidths = [13.0, 42.5, 26.0, 22.5, 28.5, 11.0, 15.5];
+    private static readonly string[] SpecHeaders = ["Поз.", "Контейнер", "Готовый, мм", "Распил, мм", "Кромка", "Отв.", "Выр.", "Кол-во"];
+    private static readonly double[] SpecBaseWidths = [13.0, 39.0, 25.0, 22.0, 26.5, 10.0, 10.0, 13.5];
     private const double SpecHeaderHMm = 7.5;
     private const double SpecMinRowHMm = 6.6;
     private const double SpecRowPadMm = 3.0;
@@ -132,9 +132,10 @@ public sealed class LayoutDocumentComposer
         var cutStr = $"{LayoutStyle.FormatNum(panel.CutWidthMm)}×{LayoutStyle.FormatNum(panel.CutHeightMm)}";
         var edgeStr = LayoutStyle.WrapText(string.IsNullOrEmpty(panel.EdgeSummary) ? "—" : panel.EdgeSummary, edgeUsableW, SpecCellFontSize);
         var holesStr = panel.Holes.Count.ToString();
+        var cutoutsStr = panel.Cutouts.Count.ToString();
         var qtyStr = $"{panel.Quantity} шт.";
 
-        string[] values = [panel.Code, containers, sizeStr, cutStr, edgeStr, holesStr, qtyStr];
+        string[] values = [panel.Code, containers, sizeStr, cutStr, edgeStr, holesStr, cutoutsStr, qtyStr];
         var maxLines = values.Max(LayoutStyle.LineCount);
         var rowH = Math.Max(SpecMinRowHMm, SpecRowPadMm + maxLines * SpecRowLineHMm);
 
@@ -211,21 +212,21 @@ public sealed class LayoutDocumentComposer
         [
             $"Всего деталей: {summary.TotalPanelCount} шт.  (уникальных позиций: {summary.UniquePanelCount})",
             $"Площадь деталей: {LayoutStyle.FormatNum(summary.TotalAreaSqM)} м²",
-            $"Отверстий присадки (всего): {summary.TotalHoleCount} шт.",
+            $"Присадка: {summary.TotalHoleCount} отв.  |  Вырезы: {summary.TotalCutoutCount} шт.",
             $"Кромка: {edgeLine}"
         ];
 
-        var curY = y + 10.5;
+        var curY = y + 10.2;
         foreach (var line in lines)
         {
             canvas.AddText(LayoutStyle.LayerAnnot, line, x + 3.0, curY,
-                LayoutStyle.AnchorCenterLeft, size: 7.5, bold: false, color: LayoutStyle.ColorInk);
-            curY += 5.4;
+                LayoutStyle.AnchorCenterLeft, size: 7.4, bold: false, color: LayoutStyle.ColorInk);
+            curY += 5.2;
         }
 
-        canvas.AddLine(LayoutStyle.LayerDrawing, x + 2.5, y + 34.5, x + w - 2.5, y + 34.5, LayoutStyle.ColorGrid, 0.5);
+        canvas.AddLine(LayoutStyle.LayerDrawing, x + 2.5, y + 32.8, x + w - 2.5, y + 32.8, LayoutStyle.ColorGrid, 0.5);
 
-        canvas.AddText(LayoutStyle.LayerAnnot, "Кромка:", x + 3.0, y + 40.5,
+        canvas.AddText(LayoutStyle.LayerAnnot, "Кромка:", x + 3.0, y + 38.0,
             LayoutStyle.AnchorCenterLeft, size: 7.0, bold: true, color: LayoutStyle.ColorMuted);
         (string Color, string Label, double OffsetX)[] edgeLegend =
         [
@@ -235,12 +236,12 @@ public sealed class LayoutDocumentComposer
         ];
         foreach (var (color, label, offsetX) in edgeLegend)
         {
-            canvas.AddRect(LayoutStyle.LayerDrawing, x + offsetX, y + 39.2, 5.5, 2.6, color, 0.5, color);
-            canvas.AddText(LayoutStyle.LayerAnnot, label, x + offsetX + 7.0, y + 40.5,
+            canvas.AddRect(LayoutStyle.LayerDrawing, x + offsetX, y + 36.7, 5.5, 2.6, color, 0.5, color);
+            canvas.AddText(LayoutStyle.LayerAnnot, label, x + offsetX + 7.0, y + 38.0,
                 LayoutStyle.AnchorCenterLeft, size: 7.0, color: LayoutStyle.ColorInk);
         }
 
-        canvas.AddText(LayoutStyle.LayerAnnot, "Отв.:", x + 3.0, y + 49.5,
+        canvas.AddText(LayoutStyle.LayerAnnot, "Отв.:", x + 3.0, y + 45.2,
             LayoutStyle.AnchorCenterLeft, size: 7.0, bold: true, color: LayoutStyle.ColorMuted);
         (string Stroke, string Fill, string Label, double OffsetX)[] holeLegend =
         [
@@ -250,13 +251,20 @@ public sealed class LayoutDocumentComposer
         ];
         foreach (var (stroke, fill, label, offsetX) in holeLegend)
         {
-            canvas.AddCircle(LayoutStyle.LayerDrilling, x + offsetX + 2.0, y + 49.5, 1.8, stroke, 0.8, fill);
-            canvas.AddText(LayoutStyle.LayerAnnot, label, x + offsetX + 5.5, y + 49.5,
+            canvas.AddCircle(LayoutStyle.LayerDrilling, x + offsetX + 2.0, y + 45.2, 1.8, stroke, 0.8, fill);
+            canvas.AddText(LayoutStyle.LayerAnnot, label, x + offsetX + 5.5, y + 45.2,
                 LayoutStyle.AnchorCenterLeft, size: 7.0, color: LayoutStyle.ColorInk);
         }
 
+        canvas.AddText(LayoutStyle.LayerAnnot, "Вырез:", x + 3.0, y + 51.8,
+            LayoutStyle.AnchorCenterLeft, size: 7.0, bold: true, color: LayoutStyle.ColorMuted);
+        canvas.AddRect(LayoutStyle.LayerDrilling, x + 21.0, y + 50.3, 5.5, 3.0,
+            LayoutStyle.ColorCutoutStroke, 0.8, LayoutStyle.ColorCutoutFill);
+        canvas.AddText(LayoutStyle.LayerAnnot, "Сквозной вырез / паз / скругл. (В-1, В-2…)", x + 28.0, y + 51.8,
+            LayoutStyle.AnchorCenterLeft, size: 6.8, color: LayoutStyle.ColorInk);
+
         canvas.AddText(LayoutStyle.LayerAnnot, "Одинаковые детали сгруппированы с указанием количества.",
-            x + 3.0, y + 56.5, LayoutStyle.AnchorCenterLeft, size: 6.5, color: LayoutStyle.ColorMuted);
+            x + 3.0, y + 57.6, LayoutStyle.AnchorCenterLeft, size: 6.4, color: LayoutStyle.ColorMuted);
     }
 
     private static void DrawSpecTable(LayoutPageCanvas canvas, SpecPagePlan plan, double x, double y)
@@ -281,8 +289,9 @@ public sealed class LayoutDocumentComposer
             for (var ci = 0; ci < SpecHeaders.Length; ci++)
             {
                 var align = ci is 1 or 4 ? LayoutStyle.AlignLeft : LayoutStyle.AlignCenter;
-                var bold = ci is 0 or 6;
-                dataRow[ci] = new LayoutRenderTableCell(row.Values[ci], SpecCellFontSize, bold, LayoutStyle.ColorInk, align, bg);
+                var bold = ci is 0 or 7;
+                var color = ci == 6 && row.Values[ci] != "0" ? LayoutStyle.ColorCutoutStroke : LayoutStyle.ColorInk;
+                dataRow[ci] = new LayoutRenderTableCell(row.Values[ci], SpecCellFontSize, bold, color, align, bg);
             }
             cells.Add(dataRow);
         }

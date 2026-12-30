@@ -77,12 +77,12 @@ public static class LayoutDrawingSpecBuilder
             var canonicalHoles = ExtractCanonicalHoles(panelDrillings);
             var orderedHoles = ExtractOrderedHoles(panelDrillings);
             var canonicalLines = ExtractCanonicalLines(panelDrillings);
-            var canonicalCutouts = ExtractCanonicalCutouts(panelCutouts);
-            var signature = BuildSignature(occ.Panel, edges, baseW, baseH, baseT, canonicalHoles, canonicalCutouts);
+            var orderedCutouts = ExtractOrderedCutouts(panelCutouts);
+            var signature = BuildSignature(occ.Panel, edges, baseW, baseH, baseT, canonicalHoles, orderedCutouts);
 
             if (!groups.TryGetValue(signature, out var builder))
             {
-                builder = new PanelGroupBuilder(occ.Panel, edges, baseW, baseH, baseT, orderedHoles, canonicalLines, canonicalCutouts);
+                builder = new PanelGroupBuilder(occ.Panel, edges, baseW, baseH, baseT, orderedHoles, canonicalLines, orderedCutouts);
                 groups[signature] = builder;
                 orderedGroups.Add(builder);
             }
@@ -94,6 +94,7 @@ public static class LayoutDrawingSpecBuilder
         var edgeMetersByThickness = new SortedDictionary<double, double>();
         double totalAreaSqM = 0;
         int totalHoles = 0;
+        int totalCutouts = 0;
 
         for (var i = 0; i < orderedGroups.Count; i++)
         {
@@ -112,6 +113,7 @@ public static class LayoutDrawingSpecBuilder
 
             totalAreaSqM += (w * h / 1_000_000.0) * g.Quantity;
             totalHoles += g.Holes.Count * g.Quantity;
+            totalCutouts += g.Cutouts.Count * g.Quantity;
 
             AddEdgeLength(edgeMetersByThickness, e1, w * g.Quantity);
             AddEdgeLength(edgeMetersByThickness, e2, w * g.Quantity);
@@ -175,6 +177,7 @@ public static class LayoutDrawingSpecBuilder
             TotalPanelCount: flatPanels.Count,
             UniquePanelCount: uniquePanels.Count,
             TotalHoleCount: totalHoles,
+            TotalCutoutCount: totalCutouts,
             TotalAreaSqM: Math.Round(totalAreaSqM, 2),
             EdgeTotals: edgeTotals);
 
@@ -316,16 +319,28 @@ public static class LayoutDrawingSpecBuilder
         return result;
     }
 
-    private static IReadOnlyList<LayoutCutoutShapeSpec> ExtractCanonicalCutouts(IReadOnlyList<CutoutResponse> cutouts)
+    private static IReadOnlyList<LayoutCutoutShapeSpec> ExtractOrderedCutouts(IReadOnlyList<CutoutResponse> cutouts)
     {
         var result = new List<LayoutCutoutShapeSpec>();
-        foreach (var cutout in cutouts)
+        var orderedCutouts = cutouts
+            .OrderBy(c => FaceSortRank(c.FaceNumber))
+            .ThenBy(c => c.FaceNumber)
+            .ThenBy(c => c.Position)
+            .ThenBy(c => c.Id, StringComparer.Ordinal);
+
+        var nextIndex = 1;
+        foreach (var cutout in orderedCutouts)
         {
+            var faceCode = FaceCode(cutout.FaceNumber);
+            var refEdgeCode = FaceCode(cutout.ReferenceEdge);
             foreach (var s in cutout.Shapes)
             {
                 result.Add(new LayoutCutoutShapeSpec(
+                    Index: nextIndex++,
                     FaceNumber: cutout.FaceNumber,
+                    FaceCode: faceCode,
                     ReferenceEdge: cutout.ReferenceEdge,
+                    ReferenceEdgeCode: refEdgeCode,
                     Kind: s.Kind,
                     Corner: s.Corner,
                     UMm: s.UMm is { } u ? Round2(u) : null,
@@ -468,6 +483,7 @@ public sealed record LayoutSummarySpec(
     [property: JsonPropertyName("total_panel_count")] int TotalPanelCount,
     [property: JsonPropertyName("unique_panel_count")] int UniquePanelCount,
     [property: JsonPropertyName("total_hole_count")] int TotalHoleCount,
+    [property: JsonPropertyName("total_cutout_count")] int TotalCutoutCount,
     [property: JsonPropertyName("total_area_sqm")] double TotalAreaSqM,
     [property: JsonPropertyName("edge_totals")] IReadOnlyList<LayoutEdgeTotalSpec> EdgeTotals);
 
@@ -503,8 +519,11 @@ public sealed record LayoutUniquePanelSpec(
     [property: JsonPropertyName("cutouts")] IReadOnlyList<LayoutCutoutShapeSpec> Cutouts);
 
 public sealed record LayoutCutoutShapeSpec(
+    [property: JsonPropertyName("index")] int Index,
     [property: JsonPropertyName("face_number")] int FaceNumber,
+    [property: JsonPropertyName("face_code")] string FaceCode,
     [property: JsonPropertyName("reference_edge")] int ReferenceEdge,
+    [property: JsonPropertyName("reference_edge_code")] string ReferenceEdgeCode,
     [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("corner")] string? Corner,
     [property: JsonPropertyName("u_mm")] double? UMm,

@@ -462,29 +462,70 @@ public sealed class LayoutPageCanvas(string name)
             LayoutStyle.FrameWMm, LayoutStyle.HeaderHMm,
             LayoutStyle.ColorInk, 0.75, LayoutStyle.ColorHeaderBg);
 
-        AddText(LayoutStyle.LayerFrame, title,
-            LayoutStyle.MarginMm + 3.5, LayoutStyle.MarginMm + LayoutStyle.HeaderHMm / 2.0,
-            LayoutStyle.AnchorCenterLeft, size: 10.0, bold: true, color: LayoutStyle.ColorInk);
+        var meta = $"{generatedAt}  |  Лист {pageNum} / {totalPages}";
+        var metaRightX = LayoutStyle.PageWMm - LayoutStyle.MarginMm - 3.5;
+        var metaEstW = LayoutStyle.EstimateTextWidthMm(meta, 7.5) * 1.08;
+        var titleLeftX = LayoutStyle.MarginMm + 3.5;
+        var titleRightLimit = metaRightX - metaEstW - 4.0;
 
         if (!string.IsNullOrEmpty(badgeText))
         {
-            var bx = LayoutStyle.PageWMm - LayoutStyle.MarginMm - 82.0;
-            var by = LayoutStyle.MarginMm + 1.8;
-            var bw = 38.0;
+            const double bw = 38.0;
             var bh = LayoutStyle.HeaderHMm - 3.6;
+            var defaultBx = LayoutStyle.PageWMm - LayoutStyle.MarginMm - 82.0;
+            var bx = Math.Min(defaultBx, metaRightX - metaEstW - 3.5 - bw);
+            var by = LayoutStyle.MarginMm + 1.8;
             AddRect(LayoutStyle.LayerFrame, bx, by, bw, bh,
                 LayoutStyle.ColorBadgeBg, 0.5, LayoutStyle.ColorBadgeBg);
             AddText(LayoutStyle.LayerFrame, badgeText, bx + bw / 2.0, by + bh / 2.0,
                 LayoutStyle.AnchorCenterCenter, size: 9.0, bold: true,
                 color: LayoutStyle.ColorWhite, align: LayoutStyle.AlignCenter);
+            titleRightLimit = Math.Min(titleRightLimit, bx - 3.5);
         }
 
-        var meta = $"{generatedAt}  |  Лист {pageNum} / {totalPages}";
+        var maxTitleW = Math.Max(titleRightLimit - titleLeftX, 40.0);
+        var (fittedTitle, titleFontSize) = FitHeaderTitle(title, maxTitleW);
+        AddText(LayoutStyle.LayerFrame, fittedTitle,
+            titleLeftX, LayoutStyle.MarginMm + LayoutStyle.HeaderHMm / 2.0,
+            LayoutStyle.AnchorCenterLeft, size: titleFontSize, bold: true, color: LayoutStyle.ColorInk);
+
         AddText(LayoutStyle.LayerFrame, meta,
-            LayoutStyle.PageWMm - LayoutStyle.MarginMm - 3.5,
+            metaRightX,
             LayoutStyle.MarginMm + LayoutStyle.HeaderHMm / 2.0,
             LayoutStyle.AnchorCenterRight, size: 7.5, bold: false,
             color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignRight);
+    }
+
+    private static (string Text, double FontSize) FitHeaderTitle(string title, double maxWidthMm)
+    {
+        // Bold Arial is slightly wider than regular metrics; apply a conservative 1.12 safety factor.
+        const double boldFactor = 1.12;
+        double[] singleLineSizes = [10.0, 9.5, 9.0, 8.5, 8.0, 7.5];
+        foreach (var sz in singleLineSizes)
+        {
+            if (LayoutStyle.EstimateTextWidthMm(title, sz) * boldFactor <= maxWidthMm)
+            {
+                return (title, sz);
+            }
+        }
+
+        const double twoLineSize = 7.0;
+        var wrappedLines = LayoutStyle.WrapText(title, maxWidthMm / boldFactor, twoLineSize).Split('\n');
+        if (wrappedLines.Length <= 2)
+        {
+            return (string.Join("\n", wrappedLines), twoLineSize);
+        }
+
+        var line1 = wrappedLines[0];
+        var rest = string.Join(" ", wrappedLines.Skip(1));
+        var ellipsisW = LayoutStyle.EstimateTextWidthMm("…", twoLineSize) * boldFactor;
+        var line2Limit = Math.Max(maxWidthMm - ellipsisW, 10.0);
+        var cur = rest;
+        while (cur.Length > 1 && LayoutStyle.EstimateTextWidthMm(cur, twoLineSize) * boldFactor > line2Limit)
+        {
+            cur = cur[..^1];
+        }
+        return ($"{line1}\n{cur.TrimEnd()}…", twoLineSize);
     }
 
     public void DrawCrosshair(string layer, double cx, double cy, double armMm, string color)

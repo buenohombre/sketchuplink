@@ -784,6 +784,7 @@ const SHEET_PRESETS = [
   { label: '2800×2070', title: 'ЛДСП Egger (2800 × 2070 мм)', length: 2800, width: 2070 },
   { label: '2750×1830', title: 'ЛДСП Кроношпан / Свеза (2750 × 1830 мм)', length: 2750, width: 1830 },
   { label: '2440×1220', title: 'Фанера / МДФ (2440 × 1220 мм)', length: 2440, width: 1220 },
+  { label: '1525×1525', title: 'Фанера ФК (1525 × 1525 мм)', length: 1525, width: 1525 },
 ]
 const DEFAULT_CUTTING_OPTIONS = {
   sheet_length_mm: 2800,

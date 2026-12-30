@@ -3,18 +3,29 @@ namespace SketchupLink.Client.Services.Layout;
 /// <summary>
 /// Composes the individual deduplicated panel technical drawing pages:
 /// orthographic flat-face map (faces 5 &amp; 6), 4 unfolded edge strips (Ш1, Ш2, В1, В2),
-/// edge banding indicators, through-cutouts, hole circles with anti-collision callouts,
-/// coordinate ticks, info card, and paginated hole coordinate tables.
+/// edge banding indicators, through-cutouts with callouts, hole circles with anti-collision
+/// callouts, coordinate ticks for both holes and cutouts, info card, and paginated hole
+/// and cutout coordinate tables.
 /// </summary>
 internal sealed class LayoutPanelPagesComposer
 {
     private const int HolesRowsFirstPage = 25;
     private const int HolesRowsContPage = 32;
+    private const int CutoutsRowsFirstPage = 25;
+    private const int CutoutsRowsContPage = 30;
+
     private const double PanelInfoCardWMm = 92.0;
     private const double PanelInfoCardMinHMm = 36.5;
     private const double PanelInfoFontSize = 6.6;
     private const double PanelRightColMaxHMm = 172.0;
     private const double PanelCardHolesGapMm = 3.0;
+
+    private const double TableTitleHMm = 4.6;
+    private const double TableHeaderHMm = 6.2;
+    private const double TableFooterHMm = 5.5;
+    private const double TableMinRowHMm = 4.6;
+    private const double TableMaxRowHMm = 5.1;
+    private const double TablesStackGapMm = 3.6;
 
     private static readonly double[] NiceScales =
         [1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0];
@@ -31,28 +42,25 @@ internal sealed class LayoutPanelPagesComposer
     };
 
     private readonly LayoutDrawingSpec _spec;
+    private readonly PanelTablesPlan[] _plans;
 
     public LayoutPanelPagesComposer(LayoutDrawingSpec spec)
     {
         _spec = spec;
+        _plans = _spec.UniquePanels.Select(BuildPanelTablesPlan).ToArray();
     }
 
-    public int TotalPageCount =>
-        _spec.UniquePanels.Sum(panel =>
-        {
-            var holeCount = panel.Holes.Count;
-            var firstCap = HolesFirstPageFor(panel);
-            return holeCount <= firstCap
-                ? 1
-                : 1 + (int)Math.Ceiling((holeCount - firstCap) / (double)HolesRowsContPage);
-        });
+    public int TotalPageCount => _plans.Sum(p => p.TotalPageCount);
 
     public int BuildPages(List<LayoutRenderPage> pages, int startPageNum, int totalPages)
     {
         var pageNum = startPageNum;
 
-        foreach (var panel in _spec.UniquePanels)
+        for (var pIdx = 0; pIdx < _spec.UniquePanels.Count; pIdx++)
         {
+            var panel = _spec.UniquePanels[pIdx];
+            var plan = _plans[pIdx];
+
             var canvas = new LayoutPageCanvas(
                 $"{panel.Code} ({LayoutStyle.FormatNum(panel.WidthMm)}x{LayoutStyle.FormatNum(panel.HeightMm)}) ×{panel.Quantity}");
             var headerTitle =
@@ -62,32 +70,62 @@ internal sealed class LayoutPanelPagesComposer
 
             var scaleDenom = DrawOrthographicMap(canvas, panel, 13.0, 25.0, 175.0, 172.0);
 
-            var firstCap = HolesFirstPageFor(panel);
-            var firstHoles = panel.Holes.Take(firstCap).ToArray();
             var cardH = DrawPanelInfoCard(canvas, panel, scaleDenom, 192.0, 25.0, PanelInfoCardWMm);
-            var holesY = 25.0 + cardH + PanelCardHolesGapMm;
-            var holesMaxH = Math.Max(25.0 + PanelRightColMaxHMm - holesY, 20.0);
+            var tablesY = 25.0 + cardH + PanelCardHolesGapMm;
+            var tablesMaxH = Math.Max(25.0 + PanelRightColMaxHMm - tablesY, 20.0);
 
-            DrawHolesTable(canvas, firstHoles, 192.0, holesY, PanelInfoCardWMm, holesMaxH,
-                emptyMessage: "Присадка отсутствует (0 отверстий)",
-                truncatedNote: panel.Holes.Count > firstCap);
+            DrawFirstPageRightTables(canvas, panel, plan, 192.0, tablesY, PanelInfoCardWMm, tablesMaxH);
 
             pages.Add(canvas.Build());
             pageNum++;
 
-            if (panel.Holes.Count > firstCap)
+            if (panel.Holes.Count > plan.FirstPageHoles)
             {
-                var remaining = panel.Holes.Skip(firstCap).ToArray();
+                var remainingHoles = panel.Holes.Skip(plan.FirstPageHoles).ToArray();
                 var contIdx = 0;
-                for (var offset = 0; offset < remaining.Length; offset += HolesRowsContPage)
+                for (var offset = 0; offset < remainingHoles.Length; offset += HolesRowsContPage)
                 {
-                    var chunk = remaining.Skip(offset).Take(HolesRowsContPage).ToArray();
+                    var chunk = remainingHoles.Skip(offset).Take(HolesRowsContPage).ToArray();
                     var contCanvas = new LayoutPageCanvas($"{panel.Code} отв. ({contIdx + 2})");
                     contCanvas.DrawPageFrame(
                         $"{panel.Code} — Таблица отверстий (продолжение {contIdx + 2})",
                         _spec.GeneratedAtIso, pageNum, totalPages, $"Кол-во: {panel.Quantity} шт.");
                     DrawHolesTable(contCanvas, chunk, 13.0, 25.0, 271.0, 172.0,
-                        emptyMessage: string.Empty, truncatedNote: false);
+                        sectionTitle: null,
+                        emptyMessage: string.Empty,
+                        footerNote: null);
+                    pages.Add(contCanvas.Build());
+                    pageNum++;
+                    contIdx++;
+                }
+            }
+
+            if (panel.Cutouts.Count > plan.FirstPageCutouts)
+            {
+                var remainingCutouts = panel.Cutouts.Skip(plan.FirstPageCutouts).ToArray();
+                var contIdx = 0;
+                var hadFirstPageRows = plan.FirstPageCutouts > 0;
+                for (var offset = 0; offset < remainingCutouts.Length; offset += CutoutsRowsContPage)
+                {
+                    var chunk = remainingCutouts.Skip(offset).Take(CutoutsRowsContPage).ToArray();
+                    var tabName = hadFirstPageRows
+                        ? $"{panel.Code} выр. ({contIdx + 2})"
+                        : contIdx == 0
+                            ? $"{panel.Code} выр."
+                            : $"{panel.Code} выр. ({contIdx + 1})";
+                    var pageTitle = hadFirstPageRows
+                        ? $"{panel.Code} — Таблица вырезов (продолжение {contIdx + 2})"
+                        : contIdx == 0
+                            ? $"{panel.Code} — Таблица вырезов"
+                            : $"{panel.Code} — Таблица вырезов (продолжение {contIdx + 1})";
+
+                    var contCanvas = new LayoutPageCanvas(tabName);
+                    contCanvas.DrawPageFrame(
+                        pageTitle,
+                        _spec.GeneratedAtIso, pageNum, totalPages, $"Кол-во: {panel.Quantity} шт.");
+                    DrawCutoutsTable(contCanvas, panel, chunk, 13.0, 25.0, 271.0, 172.0,
+                        sectionTitle: null,
+                        footerNote: null);
                     pages.Add(contCanvas.Build());
                     pageNum++;
                     contIdx++;
@@ -96,6 +134,166 @@ internal sealed class LayoutPanelPagesComposer
         }
 
         return pageNum;
+    }
+
+    private static PanelTablesPlan BuildPanelTablesPlan(LayoutUniquePanelSpec panel)
+    {
+        var cardH = BuildPanelInfoCardLayout(panel, 1.0, PanelInfoCardWMm).Height;
+        var availH = Math.Max(PanelRightColMaxHMm - cardH - PanelCardHolesGapMm, 20.0);
+
+        var hCount = panel.Holes.Count;
+        var cCount = panel.Cutouts.Count;
+
+        if (hCount == 0 && cCount == 0)
+        {
+            return new PanelTablesPlan(0, 0, ShowHolesTitle: false, ShowCutoutsTitle: false, HolesContPages: 0, CutoutsContPages: 0);
+        }
+
+        if (hCount > 0 && cCount == 0)
+        {
+            var maxAll = FitTableRows(availH, HolesRowsFirstPage, hasTitle: false, hasFooter: false);
+            var firstH = hCount <= maxAll
+                ? hCount
+                : Math.Min(hCount, Math.Max(FitTableRows(availH, HolesRowsFirstPage, hasTitle: false, hasFooter: true), 5));
+            var contH = CeilDiv(hCount - firstH, HolesRowsContPage);
+            return new PanelTablesPlan(firstH, 0, ShowHolesTitle: false, ShowCutoutsTitle: false, HolesContPages: contH, CutoutsContPages: 0);
+        }
+
+        if (hCount == 0 && cCount > 0)
+        {
+            var maxAll = FitTableRows(availH, CutoutsRowsFirstPage, hasTitle: true, hasFooter: false);
+            var firstC = cCount <= maxAll
+                ? cCount
+                : Math.Min(cCount, Math.Max(FitTableRows(availH, CutoutsRowsFirstPage, hasTitle: true, hasFooter: true), 5));
+            var contC = CeilDiv(cCount - firstC, CutoutsRowsContPage);
+            return new PanelTablesPlan(0, firstC, ShowHolesTitle: false, ShowCutoutsTitle: true, HolesContPages: 0, CutoutsContPages: contC);
+        }
+
+        // Both holes and cutouts are present
+        var minHolesAll = MinTableHeight(hCount, hasTitle: true, hasFooter: false);
+        var minCutoutsAll = MinTableHeight(cCount, hasTitle: true, hasFooter: false);
+
+        // 1. Both complete tables fit on page 1
+        if (minHolesAll + TablesStackGapMm + minCutoutsAll <= availH)
+        {
+            return new PanelTablesPlan(hCount, cCount, ShowHolesTitle: true, ShowCutoutsTitle: true, HolesContPages: 0, CutoutsContPages: 0);
+        }
+
+        // 2. All holes fit on top + at least 3 cutout rows (with continuation note) below
+        if (minHolesAll + TablesStackGapMm + MinTableHeight(Math.Min(cCount, 3), hasTitle: true, hasFooter: true) <= availH)
+        {
+            var remForCutouts = availH - minHolesAll - TablesStackGapMm;
+            var firstC = Math.Min(cCount, Math.Max(FitTableRows(remForCutouts, CutoutsRowsFirstPage, hasTitle: true, hasFooter: true), 3));
+            var contC = CeilDiv(cCount - firstC, CutoutsRowsContPage);
+            return new PanelTablesPlan(hCount, firstC, ShowHolesTitle: true, ShowCutoutsTitle: true, HolesContPages: 0, CutoutsContPages: contC);
+        }
+
+        // 3. All cutouts fit at bottom + at least 5 hole rows (with continuation note) on top
+        if (minCutoutsAll + TablesStackGapMm + MinTableHeight(Math.Min(hCount, 5), hasTitle: true, hasFooter: true) <= availH)
+        {
+            var remForHoles = availH - minCutoutsAll - TablesStackGapMm;
+            var firstH = Math.Min(hCount, Math.Max(FitTableRows(remForHoles, HolesRowsFirstPage, hasTitle: true, hasFooter: true), 5));
+            var contH = CeilDiv(hCount - firstH, HolesRowsContPage);
+            return new PanelTablesPlan(firstH, cCount, ShowHolesTitle: true, ShowCutoutsTitle: true, HolesContPages: contH, CutoutsContPages: 0);
+        }
+
+        // 4. Both tables are large: fill page 1 with holes and place cutouts on dedicated continuation page(s)
+        var maxHolesWithFooter = Math.Min(hCount, Math.Max(FitTableRows(availH, HolesRowsFirstPage, hasTitle: true, hasFooter: true), 5));
+        var holesCont = CeilDiv(hCount - maxHolesWithFooter, HolesRowsContPage);
+        var cutoutsCont = CeilDiv(cCount, CutoutsRowsContPage);
+        return new PanelTablesPlan(maxHolesWithFooter, 0, ShowHolesTitle: true, ShowCutoutsTitle: false, HolesContPages: holesCont, CutoutsContPages: cutoutsCont);
+    }
+
+    private static void DrawFirstPageRightTables(
+        LayoutPageCanvas canvas,
+        LayoutUniquePanelSpec panel,
+        PanelTablesPlan plan,
+        double x,
+        double y,
+        double w,
+        double maxH)
+    {
+        var hCount = panel.Holes.Count;
+        var cCount = panel.Cutouts.Count;
+
+        if (hCount == 0 && cCount == 0)
+        {
+            DrawEmptyNotice(canvas, x, y, w, "Присадка и вырезы отсутствуют");
+            return;
+        }
+
+        if (plan.FirstPageHoles > 0 && plan.FirstPageCutouts == 0)
+        {
+            var holesSlice = panel.Holes.Take(plan.FirstPageHoles).ToArray();
+            var holesTruncated = hCount > plan.FirstPageHoles;
+            string? footerNote = (holesTruncated, cCount > 0) switch
+            {
+                (true, true) => $"Продолжение отв. и таблицу вырезов ({cCount} шт.) см. далее →",
+                (true, false) => "Продолжение таблицы отверстий см. на следующем листе →",
+                (false, true) => $"Таблицу вырезов ({cCount} шт.) см. на следующем листе →",
+                _ => null
+            };
+            var title = plan.ShowHolesTitle ? $"Присадка ({hCount} отв.)" : null;
+            DrawHolesTable(canvas, holesSlice, x, y, w, maxH, title, emptyMessage: string.Empty, footerNote);
+            return;
+        }
+
+        if (plan.FirstPageHoles == 0 && plan.FirstPageCutouts > 0)
+        {
+            var cutoutsSlice = panel.Cutouts.Take(plan.FirstPageCutouts).ToArray();
+            var footerNote = cCount > plan.FirstPageCutouts
+                ? "Продолжение таблицы вырезов см. на следующем листе →"
+                : null;
+            var title = $"Вырезы ({cCount} шт.)";
+            DrawCutoutsTable(canvas, panel, cutoutsSlice, x, y, w, maxH, title, footerNote);
+            return;
+        }
+
+        // Both holes and cutouts appear on page 1
+        var firstHoles = panel.Holes.Take(plan.FirstPageHoles).ToArray();
+        var firstCutouts = panel.Cutouts.Take(plan.FirstPageCutouts).ToArray();
+        var holesHaveFooter = hCount > plan.FirstPageHoles;
+        var cutoutsHaveFooter = cCount > plan.FirstPageCutouts;
+
+        var holesFooter = holesHaveFooter ? "Продолжение таблицы отверстий см. на следующем листе →" : null;
+        var cutoutsFooter = cutoutsHaveFooter ? "Продолжение таблицы вырезов см. на следующем листе →" : null;
+
+        var prefHolesH = PreferredTableHeight(firstHoles.Length, hasTitle: true, hasFooter: holesHaveFooter);
+        var prefCutoutsH = PreferredTableHeight(firstCutouts.Length, hasTitle: true, hasFooter: cutoutsHaveFooter);
+        var minCutoutsH = MinTableHeight(firstCutouts.Length, hasTitle: true, hasFooter: cutoutsHaveFooter);
+        var minHolesH = MinTableHeight(firstHoles.Length, hasTitle: true, hasFooter: holesHaveFooter);
+
+        double holesAllocH;
+        if (prefHolesH + TablesStackGapMm + prefCutoutsH <= maxH)
+        {
+            holesAllocH = prefHolesH;
+        }
+        else if (!holesHaveFooter && !cutoutsHaveFooter)
+        {
+            var totalOverhead = (TableTitleHMm + TableHeaderHMm) * 2.0 + TablesStackGapMm;
+            var sharedRowH = Math.Clamp((maxH - totalOverhead) / Math.Max(firstHoles.Length + firstCutouts.Length, 1), TableMinRowHMm, TableMaxRowHMm);
+            holesAllocH = TableTitleHMm + TableHeaderHMm + firstHoles.Length * sharedRowH;
+        }
+        else if (!holesHaveFooter)
+        {
+            holesAllocH = Math.Clamp(prefHolesH, minHolesH, Math.Max(minHolesH, maxH - TablesStackGapMm - minCutoutsH));
+        }
+        else
+        {
+            var cutoutsTarget = Math.Clamp(prefCutoutsH, minCutoutsH, Math.Max(minCutoutsH, maxH - TablesStackGapMm - minHolesH));
+            holesAllocH = Math.Max(minHolesH, maxH - TablesStackGapMm - cutoutsTarget);
+        }
+
+        var usedHolesH = DrawHolesTable(canvas, firstHoles, x, y, w, holesAllocH,
+            sectionTitle: $"Присадка ({hCount} отв.)",
+            emptyMessage: string.Empty,
+            footerNote: holesFooter);
+
+        var cutoutsY = y + usedHolesH + TablesStackGapMm;
+        var cutoutsAvailH = Math.Max(y + maxH - cutoutsY, 16.0);
+        DrawCutoutsTable(canvas, panel, firstCutouts, x, cutoutsY, w, cutoutsAvailH,
+            sectionTitle: $"Вырезы ({cCount} шт.)",
+            footerNote: cutoutsFooter);
     }
 
     private static double DrawOrthographicMap(
@@ -163,12 +361,13 @@ internal sealed class LayoutPanelPagesComposer
         canvas.AddText(LayoutStyle.LayerAnnot, "V", originX + (uDir > 0 ? 1.8 : -4.2), originY + vDir * (axisLen + 1.0),
             vLblAnchor, size: 6.5, bold: true, color: LayoutStyle.ColorAxis);
 
-        // 3.5. Flat-face through-cutouts
+        var panelBounds = new RectBounds(px, py, px + pw, py + ph);
+
+        // 3.5. Flat-face through-cutouts geometry (drawn before holes so holes sit cleanly on top)
         var flatCutouts = panel.Cutouts.Where(c => c.FaceNumber is 5 or 6).ToArray();
-        if (flatCutouts.Length > 0)
-        {
-            DrawFlatCutouts(canvas, flatCutouts, wMm, hMm, scale, XPaper, YPaper);
-        }
+        var flatCutoutGeoms = flatCutouts.Length > 0
+            ? DrawFlatCutoutsGeometry(canvas, flatCutouts, wMm, hMm, scale, XPaper, YPaper, panelBounds)
+            : [];
 
         // 4. Flat-face drilling lines & holes
         var flatHoles = panel.Holes.Where(h => h.FaceNumber is 5 or 6).ToArray();
@@ -182,7 +381,9 @@ internal sealed class LayoutPanelPagesComposer
                 ? "Пласть: Грань 5 — Верх (+Z)"
                 : hasFace6
                     ? "Пласть: Грань 6 — Низ (-Z)"
-                    : "Пласть: без присадки";
+                    : flatCutouts.Length > 0
+                        ? "Пласть: сквозные вырезы (без присадки)"
+                        : "Пласть: без присадки и вырезов";
         canvas.AddText(LayoutStyle.LayerAnnot, faceBanner, zx + 3.0, zy + 3.5,
             LayoutStyle.AnchorCenterLeft, size: 7.0, bold: true, color: LayoutStyle.ColorMuted);
         DrawDrillDiameterLegend(canvas, panel.Holes, scale, zx, zy, zw);
@@ -203,7 +404,6 @@ internal sealed class LayoutPanelPagesComposer
             var rPaper = HolePaperRadius(h.DiameterMm, scale);
             return new HoleGeom(h, cx, cy, h.DiameterMm, rPaper);
         }).ToArray();
-        var panelBounds = new RectBounds(px, py, px + pw, py + ph);
 
         foreach (var g in flatHoleGeoms)
         {
@@ -223,34 +423,44 @@ internal sealed class LayoutPanelPagesComposer
                 flatHoleGeoms, panelBounds, preferBelow: false);
         }
 
+        // 4.5. Cutout callout labels (В-1, В-2…) sharing anti-collision list with hole labels
+        foreach (var cg in flatCutoutGeoms)
+        {
+            DrawCutoutCallout(canvas, cg, placedLabels, flatHoleGeoms, flatCutoutGeoms, panelBounds);
+        }
+
         // 5. Four unfolded edge strips (Ш1, Ш2, В1, В2)
         DrawHorizontalEdgeStrip(canvas,
             code: baseH == 1 ? "1: Ш1 [база]" : "1: Ш1", edgeMm: panel.Edge1Mm,
             sx: px, sy: py + ph + stripGap, sw: pw, sh: stripT,
             spanMm: wMm, tMm: tMm, scale: scale, baseW: baseW, baseT: baseT,
             flipV: true, bandOnBottom: true,
-            holes: panel.Holes.Where(h => h.FaceNumber == 1).ToArray());
+            holes: panel.Holes.Where(h => h.FaceNumber == 1).ToArray(),
+            cutouts: panel.Cutouts.Where(c => c.FaceNumber == 1).ToArray());
 
         DrawHorizontalEdgeStrip(canvas,
             code: baseH == 2 ? "2: Ш2 [база]" : "2: Ш2", edgeMm: panel.Edge2Mm,
             sx: px, sy: py - stripGap - stripT, sw: pw, sh: stripT,
             spanMm: wMm, tMm: tMm, scale: scale, baseW: baseW, baseT: baseT,
             flipV: false, bandOnBottom: false,
-            holes: panel.Holes.Where(h => h.FaceNumber == 2).ToArray());
+            holes: panel.Holes.Where(h => h.FaceNumber == 2).ToArray(),
+            cutouts: panel.Cutouts.Where(c => c.FaceNumber == 2).ToArray());
 
         DrawVerticalEdgeStrip(canvas,
             code: baseW == 3 ? "3: В1 [база]" : "3: В1", edgeMm: panel.Edge3Mm,
             sx: px - stripGap - stripT, sy: py, sw: stripT, sh: ph,
             spanMm: hMm, tMm: tMm, scale: scale, baseH: baseH, baseT: baseT,
             flipV: false, bandOnLeft: true,
-            holes: panel.Holes.Where(h => h.FaceNumber == 3).ToArray());
+            holes: panel.Holes.Where(h => h.FaceNumber == 3).ToArray(),
+            cutouts: panel.Cutouts.Where(c => c.FaceNumber == 3).ToArray());
 
         DrawVerticalEdgeStrip(canvas,
             code: baseW == 4 ? "4: В2 [база]" : "4: В2", edgeMm: panel.Edge4Mm,
             sx: px + pw + stripGap, sy: py, sw: stripT, sh: ph,
             spanMm: hMm, tMm: tMm, scale: scale, baseH: baseH, baseT: baseT,
             flipV: true, bandOnLeft: false,
-            holes: panel.Holes.Where(h => h.FaceNumber == 4).ToArray());
+            holes: panel.Holes.Where(h => h.FaceNumber == 4).ToArray(),
+            cutouts: panel.Cutouts.Where(c => c.FaceNumber == 4).ToArray());
 
         // 6. Overall dimensions
         var dimY = py + ph + stripGap + stripT + 6.5;
@@ -261,21 +471,24 @@ internal sealed class LayoutPanelPagesComposer
         canvas.DrawVerticalDimension(LayoutStyle.LayerAnnot, py, py + ph, dimX,
             px - stripGap - stripT - 1.0, $"{LayoutStyle.FormatNum(hMm)} мм");
 
-        // 7. Coordinate ticks
-        DrawCoordinateTicks(canvas, px, py, pw, ph, wMm, hMm, scale, baseW, baseH, panel.Holes);
+        // 7. Coordinate ticks (holes + cutouts)
+        DrawCoordinateTicks(canvas, px, py, pw, ph, wMm, hMm, scale, baseW, baseH, panel.Holes, panel.Cutouts);
 
         return scaleDenom;
     }
 
-    private static void DrawFlatCutouts(
+    private static CutoutGeom[] DrawFlatCutoutsGeometry(
         LayoutPageCanvas canvas,
         LayoutCutoutShapeSpec[] cutouts,
         double wMm,
         double hMm,
         double scale,
         Func<double, double> xPaper,
-        Func<double, double> yPaper)
+        Func<double, double> yPaper,
+        RectBounds panelBounds)
     {
+        var result = new List<CutoutGeom>(cutouts.Length);
+
         foreach (var c in cutouts)
         {
             switch (c.Kind)
@@ -287,6 +500,7 @@ internal sealed class LayoutPanelPagesComposer
                     const int segs = 12;
                     var arcPts = new (double U, double V)[segs + 1];
                     var valid = true;
+                    double cornerU = 0, cornerV = 0;
                     for (var i = 0; i <= segs; i++)
                     {
                         double a, cx, cy;
@@ -295,18 +509,22 @@ internal sealed class LayoutPanelPagesComposer
                             case "u0_v0":
                                 a = 1.5 * Math.PI - 0.5 * Math.PI * i / segs;
                                 cx = r; cy = r;
+                                cornerU = 0; cornerV = 0;
                                 break;
                             case "u1_v0":
                                 a = -0.5 * Math.PI * i / segs;
                                 cx = wMm - r; cy = r;
+                                cornerU = wMm; cornerV = 0;
                                 break;
                             case "u1_v1":
                                 a = 0.5 * Math.PI - 0.5 * Math.PI * i / segs;
                                 cx = wMm - r; cy = hMm - r;
+                                cornerU = wMm; cornerV = hMm;
                                 break;
                             case "u0_v1":
                                 a = Math.PI - 0.5 * Math.PI * i / segs;
                                 cx = r; cy = hMm - r;
+                                cornerU = 0; cornerV = hMm;
                                 break;
                             default:
                                 valid = false;
@@ -317,6 +535,7 @@ internal sealed class LayoutPanelPagesComposer
                         arcPts[i] = (cx + r * Math.Cos(a), cy + r * Math.Sin(a));
                     }
                     if (!valid) continue;
+
                     for (var i = 0; i < segs; i++)
                     {
                         canvas.AddLine(LayoutStyle.LayerDrilling,
@@ -324,6 +543,17 @@ internal sealed class LayoutPanelPagesComposer
                             xPaper(arcPts[i + 1].U), yPaper(arcPts[i + 1].V),
                             LayoutStyle.ColorCutoutStroke, 0.9);
                     }
+
+                    var mid = arcPts[segs / 2];
+                    var midX = xPaper(mid.U);
+                    var midY = yPaper(mid.V);
+                    var corX = xPaper(cornerU);
+                    var corY = yPaper(cornerV);
+                    var box = new RectBounds(
+                        Math.Min(midX, corX), Math.Min(midY, corY),
+                        Math.Max(midX, corX), Math.Max(midY, corY));
+                    var preferSide = ResolveInwardPreference(box, panelBounds);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", midX, midY, box, AllowInside: false, preferSide));
                     break;
                 }
                 case "rect":
@@ -333,13 +563,31 @@ internal sealed class LayoutPanelPagesComposer
                     var wu = c.WidthUMm ?? 0;
                     var hv = c.HeightVMm ?? 0;
                     if (wu <= 0.1 || hv <= 0.1) continue;
+
                     var x1 = xPaper(u0);
                     var x2 = xPaper(u0 + wu);
                     var y1 = yPaper(v0);
                     var y2 = yPaper(v0 + hv);
-                    canvas.AddRect(LayoutStyle.LayerDrilling,
-                        Math.Min(x1, x2), Math.Min(y1, y2), Math.Abs(x2 - x1), Math.Abs(y2 - y1),
-                        LayoutStyle.ColorCutoutStroke, 0.9, LayoutStyle.ColorCutoutFill);
+                    var minX = Math.Min(x1, x2);
+                    var minY = Math.Min(y1, y2);
+                    var rw = Math.Abs(x2 - x1);
+                    var rh = Math.Abs(y2 - y1);
+
+                    if (c.CornerRadiusMm is { } cr && cr > 0.1)
+                    {
+                        canvas.AddRect(LayoutStyle.LayerDrilling, minX, minY, rw, rh,
+                            strokeColor: null, strokeWidth: 0, fillColor: LayoutStyle.ColorCutoutFill);
+                        DrawRoundedRectOutline(canvas, u0, v0, u0 + wu, v0 + hv, cr, xPaper, yPaper);
+                    }
+                    else
+                    {
+                        canvas.AddRect(LayoutStyle.LayerDrilling, minX, minY, rw, rh,
+                            LayoutStyle.ColorCutoutStroke, 0.9, LayoutStyle.ColorCutoutFill);
+                    }
+
+                    var box = new RectBounds(minX, minY, minX + rw, minY + rh);
+                    var preferSide = ResolveInwardPreference(box, panelBounds);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", minX + rw / 2.0, minY + rh / 2.0, box, AllowInside: true, preferSide));
                     break;
                 }
                 case "circle":
@@ -348,12 +596,238 @@ internal sealed class LayoutPanelPagesComposer
                     var cv = c.VMm ?? 0;
                     var r = c.RadiusMm ?? 0;
                     if (r <= 0.1) continue;
-                    canvas.AddCircle(LayoutStyle.LayerDrilling, xPaper(cu), yPaper(cv), r * scale,
+
+                    var cx = xPaper(cu);
+                    var cy = yPaper(cv);
+                    var rPaper = r * scale;
+                    canvas.AddCircle(LayoutStyle.LayerDrilling, cx, cy, rPaper,
                         LayoutStyle.ColorCutoutStroke, 0.9, LayoutStyle.ColorCutoutFill);
+                    var crossArm = rPaper >= 3.0 ? Math.Min(rPaper * 0.35, 2.2) : rPaper + 0.55;
+                    canvas.DrawCrosshair(LayoutStyle.LayerDrilling, cx, cy, crossArm, LayoutStyle.ColorCutoutStroke);
+
+                    var box = new RectBounds(cx - rPaper, cy - rPaper, cx + rPaper, cy + rPaper);
+                    var preferSide = ResolveInwardPreference(box, panelBounds);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", cx, cy, box, AllowInside: rPaper >= 3.8, preferSide));
                     break;
                 }
             }
         }
+
+        return result.ToArray();
+    }
+
+    private static void DrawRoundedRectOutline(
+        LayoutPageCanvas canvas,
+        double u0,
+        double v0,
+        double u1,
+        double v1,
+        double cornerRadiusMm,
+        Func<double, double> xPaper,
+        Func<double, double> yPaper)
+    {
+        var r = Math.Min(cornerRadiusMm, Math.Min((u1 - u0) / 2.0, (v1 - v0) / 2.0));
+        if (r <= 0.1)
+        {
+            var x1 = xPaper(u0);
+            var x2 = xPaper(u1);
+            var y1 = yPaper(v0);
+            var y2 = yPaper(v1);
+            canvas.AddRect(LayoutStyle.LayerDrilling,
+                Math.Min(x1, x2), Math.Min(y1, y2), Math.Abs(x2 - x1), Math.Abs(y2 - y1),
+                LayoutStyle.ColorCutoutStroke, 0.9, null);
+            return;
+        }
+
+        const int segs = 6;
+        var pts = new List<(double U, double V)>((segs + 1) * 4);
+        for (var i = 0; i <= segs; i++)
+        {
+            var a = Math.PI + 0.5 * Math.PI * i / segs;
+            pts.Add((u0 + r + r * Math.Cos(a), v0 + r + r * Math.Sin(a)));
+        }
+        for (var i = 0; i <= segs; i++)
+        {
+            var a = 1.5 * Math.PI + 0.5 * Math.PI * i / segs;
+            pts.Add((u1 - r + r * Math.Cos(a), v0 + r + r * Math.Sin(a)));
+        }
+        for (var i = 0; i <= segs; i++)
+        {
+            var a = 0.5 * Math.PI * i / segs;
+            pts.Add((u1 - r + r * Math.Cos(a), v1 - r + r * Math.Sin(a)));
+        }
+        for (var i = 0; i <= segs; i++)
+        {
+            var a = 0.5 * Math.PI + 0.5 * Math.PI * i / segs;
+            pts.Add((u0 + r + r * Math.Cos(a), v1 - r + r * Math.Sin(a)));
+        }
+
+        for (var i = 0; i < pts.Count; i++)
+        {
+            var p1 = pts[i];
+            var p2 = pts[(i + 1) % pts.Count];
+            canvas.AddLine(LayoutStyle.LayerDrilling,
+                xPaper(p1.U), yPaper(p1.V),
+                xPaper(p2.U), yPaper(p2.V),
+                LayoutStyle.ColorCutoutStroke, 0.9);
+        }
+    }
+
+    private static CalloutDirection ResolveInwardPreference(RectBounds box, RectBounds panelBounds)
+    {
+        const double edgeTol = 0.6;
+        if (box.MinY <= panelBounds.MinY + edgeTol) return CalloutDirection.Below;
+        if (box.MaxY >= panelBounds.MaxY - edgeTol) return CalloutDirection.Above;
+        if (box.MinX <= panelBounds.MinX + edgeTol) return CalloutDirection.Right;
+        if (box.MaxX >= panelBounds.MaxX - edgeTol) return CalloutDirection.Left;
+        return CalloutDirection.Above;
+    }
+
+    private static void DrawCutoutCallout(
+        LayoutPageCanvas canvas,
+        CutoutGeom cg,
+        List<CalloutBox> placedLabels,
+        HoleGeom[] allHoles,
+        CutoutGeom[] allCutouts,
+        RectBounds? bounds)
+    {
+        const double fontSize = 5.4;
+        var labelW = Math.Max(LayoutStyle.EstimateTextWidthMm(cg.Label, fontSize), 2.8);
+        var labelH = fontSize * LayoutStyle.MmPerInch / 72.0 * 0.88;
+        const double pad = 0.55;
+        const double gap = 0.45;
+
+        var bw = cg.Box.MaxX - cg.Box.MinX;
+        var bh = cg.Box.MaxY - cg.Box.MinY;
+
+        // 1. Prefer placing label centered inside the cutout if it fits comfortably with no collisions
+        if (cg.AllowInside && bw >= labelW + 1.4 && bh >= labelH + 1.1)
+        {
+            var centerBox = new CalloutBox(
+                cg.Cx - labelW / 2.0, cg.Cx + labelW / 2.0,
+                cg.Cy - labelH / 2.0, cg.Cy + labelH / 2.0);
+            var blocked = false;
+            foreach (var pb in placedLabels)
+            {
+                if (BoxesOverlap(centerBox, pb, 0.35, 0.30)) { blocked = true; break; }
+            }
+            if (!blocked)
+            {
+                foreach (var hg in allHoles)
+                {
+                    if (BoxOverlapsCircle(centerBox, hg.Cx, hg.Cy, hg.R + 0.4)) { blocked = true; break; }
+                }
+            }
+            if (!blocked)
+            {
+                placedLabels.Add(centerBox);
+                canvas.AddText(LayoutStyle.LayerAnnot, cg.Label, cg.Cx, cg.Cy,
+                    LayoutStyle.AnchorCenterCenter, size: fontSize, bold: true,
+                    color: LayoutStyle.ColorCutoutStroke, align: LayoutStyle.AlignCenter);
+                return;
+            }
+        }
+
+        var topCand = (Lx: cg.Cx, Ly: cg.Box.MinY - gap, Anchor: LayoutStyle.AnchorBottomCenter, Align: LayoutStyle.AlignCenter, Tier2: false);
+        var botCand = (Lx: cg.Cx, Ly: cg.Box.MaxY + gap, Anchor: LayoutStyle.AnchorTopCenter, Align: LayoutStyle.AlignCenter, Tier2: false);
+        var rightCand = (Lx: cg.Box.MaxX + gap, Ly: cg.Cy, Anchor: LayoutStyle.AnchorCenterLeft, Align: LayoutStyle.AlignLeft, Tier2: false);
+        var leftCand = (Lx: cg.Box.MinX - gap, Ly: cg.Cy, Anchor: LayoutStyle.AnchorCenterRight, Align: LayoutStyle.AlignRight, Tier2: false);
+
+        var diagCandidates = new (double Lx, double Ly, string Anchor, string Align, bool Tier2)[]
+        {
+            (cg.Box.MaxX + gap, cg.Box.MinY - gap, LayoutStyle.AnchorBottomLeft, LayoutStyle.AlignLeft, false),
+            (cg.Box.MinX - gap, cg.Box.MinY - gap, LayoutStyle.AnchorBottomRight, LayoutStyle.AlignRight, false),
+            (cg.Box.MaxX + gap, cg.Box.MaxY + gap, LayoutStyle.AnchorTopLeft, LayoutStyle.AlignLeft, false),
+            (cg.Box.MinX - gap, cg.Box.MaxY + gap, LayoutStyle.AnchorTopRight, LayoutStyle.AlignRight, false),
+            // Tier-2 staggered candidates with a thin leader line for closely packed slots
+            (cg.Cx, cg.Box.MinY - 3.4, LayoutStyle.AnchorBottomCenter, LayoutStyle.AlignCenter, true),
+            (cg.Cx, cg.Box.MaxY + 3.4, LayoutStyle.AnchorTopCenter, LayoutStyle.AlignCenter, true),
+            (cg.Box.MaxX + 3.4, cg.Cy, LayoutStyle.AnchorCenterLeft, LayoutStyle.AlignLeft, true),
+            (cg.Box.MinX - 3.4, cg.Cy, LayoutStyle.AnchorCenterRight, LayoutStyle.AlignRight, true),
+            (cg.Cx + 3.8, cg.Box.MinY - 3.4, LayoutStyle.AnchorBottomCenter, LayoutStyle.AlignCenter, true),
+            (cg.Cx - 3.8, cg.Box.MinY - 3.4, LayoutStyle.AnchorBottomCenter, LayoutStyle.AlignCenter, true),
+            (cg.Cx + 3.8, cg.Box.MaxY + 3.4, LayoutStyle.AnchorTopCenter, LayoutStyle.AlignCenter, true),
+            (cg.Cx - 3.8, cg.Box.MaxY + 3.4, LayoutStyle.AnchorTopCenter, LayoutStyle.AlignCenter, true)
+        };
+
+        var primaryOrder = cg.PreferDirection switch
+        {
+            CalloutDirection.Below => new[] { botCand, topCand, rightCand, leftCand },
+            CalloutDirection.Right => new[] { rightCand, leftCand, topCand, botCand },
+            CalloutDirection.Left => new[] { leftCand, rightCand, topCand, botCand },
+            _ => new[] { topCand, botCand, rightCand, leftCand }
+        };
+
+        var candidates = new List<(double Lx, double Ly, string Anchor, string Align, bool Tier2)>(primaryOrder.Length + diagCandidates.Length);
+        candidates.AddRange(primaryOrder);
+        candidates.AddRange(diagCandidates);
+
+        var bestIdx = 0;
+        var bestScore = double.PositiveInfinity;
+        var bestBox = default(CalloutBox);
+
+        for (var idx = 0; idx < candidates.Count; idx++)
+        {
+            var c = candidates[idx];
+            var box = EstimateCalloutBox(c.Lx, c.Ly, c.Anchor, labelW, labelH, pad);
+            double score = idx + (c.Tier2 ? 25.0 : 0.0);
+
+            foreach (var pb in placedLabels)
+            {
+                if (BoxesOverlap(box, pb, 0.45, 0.35))
+                {
+                    score += 1000.0;
+                }
+            }
+
+            foreach (var hg in allHoles)
+            {
+                if (BoxOverlapsCircle(box, hg.Cx, hg.Cy, hg.R + 0.45))
+                {
+                    score += 500.0;
+                }
+            }
+
+            foreach (var other in allCutouts)
+            {
+                if (other.Spec.Index == cg.Spec.Index) continue;
+                var otherBox = new CalloutBox(other.Box.MinX, other.Box.MaxX, other.Box.MinY, other.Box.MaxY);
+                if (BoxesOverlap(box, otherBox, 0.2, 0.2))
+                {
+                    score += 120.0;
+                }
+            }
+
+            if (bounds is { } b)
+            {
+                if (box.X1 < b.MinX + 0.2 || box.X2 > b.MaxX - 0.2 ||
+                    box.Y1 < b.MinY + 0.2 || box.Y2 > b.MaxY - 0.2)
+                {
+                    score += 180.0;
+                }
+            }
+
+            if (score < bestScore)
+            {
+                bestScore = score;
+                bestIdx = idx;
+                bestBox = box;
+            }
+        }
+
+        var chosen = candidates[bestIdx];
+        placedLabels.Add(bestBox);
+
+        if (chosen.Tier2)
+        {
+            var targetX = Math.Clamp(chosen.Lx, cg.Box.MinX, cg.Box.MaxX);
+            var targetY = Math.Clamp(chosen.Ly, cg.Box.MinY, cg.Box.MaxY);
+            canvas.AddLine(LayoutStyle.LayerAnnot, targetX, targetY, chosen.Lx, chosen.Ly,
+                LayoutStyle.ColorCutoutStroke, 0.35);
+        }
+
+        canvas.AddText(LayoutStyle.LayerAnnot, cg.Label, chosen.Lx, chosen.Ly,
+            chosen.Anchor, size: fontSize, bold: true, color: LayoutStyle.ColorCutoutStroke, align: chosen.Align);
     }
 
     private static void DrawHorizontalEdgeStrip(
@@ -371,9 +845,11 @@ internal sealed class LayoutPanelPagesComposer
         int baseT,
         bool flipV,
         bool bandOnBottom,
-        LayoutHoleSpec[] holes)
+        LayoutHoleSpec[] holes,
+        LayoutCutoutShapeSpec[] cutouts)
     {
-        var bg = holes.Length == 0 ? LayoutStyle.ColorWhite : LayoutStyle.ColorStripDrilledBg;
+        var hasFeatures = holes.Length > 0 || cutouts.Length > 0;
+        var bg = hasFeatures ? LayoutStyle.ColorStripDrilledBg : LayoutStyle.ColorWhite;
         canvas.AddRect(LayoutStyle.LayerDrawing, sx, sy, sw, sh, LayoutStyle.ColorBorder, 0.6, bg);
         canvas.AddLine(LayoutStyle.LayerDrilling, sx, sy + sh / 2.0, sx + sw, sy + sh / 2.0,
             LayoutStyle.ColorGrid, 0.35, LayoutStyle.PatternDash);
@@ -389,17 +865,29 @@ internal sealed class LayoutPanelPagesComposer
         var lblY = bandOnBottom ? sy + sh - 2.6 : sy + 2.6;
         canvas.AddText(LayoutStyle.LayerAnnot, label, sx + sw / 2.0, lblY,
             LayoutStyle.AnchorCenterCenter, size: 6.0,
-            bold: holes.Length > 0 || code.Contains("[база]", StringComparison.Ordinal),
+            bold: hasFeatures || code.Contains("[база]", StringComparison.Ordinal),
             color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignCenter);
 
+        double XStrip(double uMm)
+        {
+            var uPhys = baseW == 4 ? spanMm - uMm : uMm;
+            return sx + uPhys * scale;
+        }
+        double YStrip(double vMm)
+        {
+            var vPhys = baseT == 5 ? tMm - vMm : vMm;
+            var vFrac = tMm > 0 ? vPhys / tMm : 0.5;
+            return flipV ? sy + sh * (1.0 - vFrac) : sy + sh * vFrac;
+        }
+
         var placed = new List<CalloutBox>();
+        var cutoutGeoms = DrawStripCutoutsGeometry(canvas, cutouts, spanMm, tMm, sh, scale, XStrip, YStrip,
+            preferDir: bandOnBottom ? CalloutDirection.Above : CalloutDirection.Below);
+
         var geoms = holes.Select(h =>
         {
-            var uPhys = baseW == 4 ? spanMm - h.UMm : h.UMm;
-            var cx = sx + uPhys * scale;
-            var vPhys = baseT == 5 ? tMm - h.VMm : h.VMm;
-            var vFrac = tMm > 0 ? vPhys / tMm : 0.5;
-            var cy = flipV ? sy + sh * (1.0 - vFrac) : sy + sh * vFrac;
+            var cx = XStrip(h.UMm);
+            var cy = YStrip(h.VMm);
             var rPaper = HolePaperRadius(h.DiameterMm, scale, sh * 0.34);
             return new HoleGeom(h, cx, cy, h.DiameterMm, rPaper);
         }).ToArray();
@@ -418,6 +906,11 @@ internal sealed class LayoutPanelPagesComposer
             DrawHoleCallout(canvas, g.Hole.Index.ToString(), g.Cx, g.Cy, g.R,
                 LayoutStyle.ColorEdgeHoleStroke, placed, geoms, bounds: null, preferBelow: !bandOnBottom);
         }
+
+        foreach (var cg in cutoutGeoms)
+        {
+            DrawCutoutCallout(canvas, cg, placed, geoms, cutoutGeoms, bounds: null);
+        }
     }
 
     private static void DrawVerticalEdgeStrip(
@@ -435,9 +928,11 @@ internal sealed class LayoutPanelPagesComposer
         int baseT,
         bool flipV,
         bool bandOnLeft,
-        LayoutHoleSpec[] holes)
+        LayoutHoleSpec[] holes,
+        LayoutCutoutShapeSpec[] cutouts)
     {
-        var bg = holes.Length == 0 ? LayoutStyle.ColorWhite : LayoutStyle.ColorStripDrilledBg;
+        var hasFeatures = holes.Length > 0 || cutouts.Length > 0;
+        var bg = hasFeatures ? LayoutStyle.ColorStripDrilledBg : LayoutStyle.ColorWhite;
         canvas.AddRect(LayoutStyle.LayerDrawing, sx, sy, sw, sh, LayoutStyle.ColorBorder, 0.6, bg);
         canvas.AddLine(LayoutStyle.LayerDrilling, sx + sw / 2.0, sy, sx + sw / 2.0, sy + sh,
             LayoutStyle.ColorGrid, 0.35, LayoutStyle.PatternDash);
@@ -452,17 +947,34 @@ internal sealed class LayoutPanelPagesComposer
         var label = edgeMm is { } e && e > 0 ? $"{code}\n({LayoutStyle.FormatNum(e)})" : code;
         canvas.AddText(LayoutStyle.LayerAnnot, label, sx + sw / 2.0, sy + sh / 2.0,
             LayoutStyle.AnchorCenterCenter, size: 5.8,
-            bold: holes.Length > 0 || code.Contains("[база]", StringComparison.Ordinal),
+            bold: hasFeatures || code.Contains("[база]", StringComparison.Ordinal),
             color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignCenter);
 
+        double XStrip(double vMm)
+        {
+            var vPhys = baseT == 5 ? tMm - vMm : vMm;
+            var vFrac = tMm > 0 ? vPhys / tMm : 0.5;
+            return flipV ? sx + sw * (1.0 - vFrac) : sx + sw * vFrac;
+        }
+        double YStrip(double uMm)
+        {
+            var yPhys = baseH == 2 ? spanMm - uMm : uMm;
+            return sy + (spanMm - yPhys) * scale;
+        }
+
         var placed = new List<CalloutBox>();
+        var cutoutGeoms = DrawStripCutoutsGeometry(canvas, cutouts, spanMm, tMm, sw, scale,
+            uToX: u => XStrip(0), // unused directly; vertical strip maps U->Y, V->X
+            vToY: v => YStrip(0),
+            preferDir: bandOnLeft ? CalloutDirection.Right : CalloutDirection.Left,
+            verticalStrip: true,
+            vertXOfV: XStrip,
+            vertYOfU: YStrip);
+
         var geoms = holes.Select(h =>
         {
-            var yPhys = baseH == 2 ? spanMm - h.UMm : h.UMm;
-            var cy = sy + (spanMm - yPhys) * scale;
-            var vPhys = baseT == 5 ? tMm - h.VMm : h.VMm;
-            var vFrac = tMm > 0 ? vPhys / tMm : 0.5;
-            var cx = flipV ? sx + sw * (1.0 - vFrac) : sx + sw * vFrac;
+            var cx = XStrip(h.VMm);
+            var cy = YStrip(h.UMm);
             var rPaper = HolePaperRadius(h.DiameterMm, scale, sw * 0.34);
             return new HoleGeom(h, cx, cy, h.DiameterMm, rPaper);
         }).ToArray();
@@ -481,6 +993,97 @@ internal sealed class LayoutPanelPagesComposer
             DrawHoleCallout(canvas, g.Hole.Index.ToString(), g.Cx, g.Cy, g.R,
                 LayoutStyle.ColorEdgeHoleStroke, placed, geoms, bounds: null, preferBelow: false);
         }
+
+        foreach (var cg in cutoutGeoms)
+        {
+            DrawCutoutCallout(canvas, cg, placed, geoms, cutoutGeoms, bounds: null);
+        }
+    }
+
+    private static CutoutGeom[] DrawStripCutoutsGeometry(
+        LayoutPageCanvas canvas,
+        LayoutCutoutShapeSpec[] cutouts,
+        double uMax,
+        double vMax,
+        double stripThicknessPaper,
+        double scale,
+        Func<double, double> uToX,
+        Func<double, double> vToY,
+        CalloutDirection preferDir,
+        bool verticalStrip = false,
+        Func<double, double>? vertXOfV = null,
+        Func<double, double>? vertYOfU = null)
+    {
+        if (cutouts.Length == 0) return [];
+
+        double MapX(double u, double v) => verticalStrip ? vertXOfV!(v) : uToX(u);
+        double MapY(double u, double v) => verticalStrip ? vertYOfU!(u) : vToY(v);
+
+        var result = new List<CutoutGeom>(cutouts.Length);
+        foreach (var c in cutouts)
+        {
+            switch (c.Kind)
+            {
+                case "rect":
+                {
+                    var u0 = c.UMm ?? 0;
+                    var v0 = c.VMm ?? 0;
+                    var wu = c.WidthUMm ?? 0;
+                    var hv = c.HeightVMm ?? 0;
+                    if (wu <= 0.1 || hv <= 0.1) continue;
+
+                    var x1 = MapX(u0, v0);
+                    var x2 = MapX(u0 + wu, v0 + hv);
+                    var y1 = MapY(u0, v0);
+                    var y2 = MapY(u0 + wu, v0 + hv);
+                    var minX = Math.Min(x1, x2);
+                    var minY = Math.Min(y1, y2);
+                    var rw = Math.Max(Math.Abs(x2 - x1), 0.8);
+                    var rh = Math.Max(Math.Abs(y2 - y1), 0.8);
+
+                    canvas.AddRect(LayoutStyle.LayerDrilling, minX, minY, rw, rh,
+                        LayoutStyle.ColorCutoutStroke, 0.85, LayoutStyle.ColorCutoutFill);
+
+                    var box = new RectBounds(minX, minY, minX + rw, minY + rh);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", minX + rw / 2.0, minY + rh / 2.0, box, AllowInside: false, preferDir));
+                    break;
+                }
+                case "circle":
+                {
+                    var cu = c.UMm ?? 0;
+                    var cv = c.VMm ?? 0;
+                    var r = c.RadiusMm ?? 0;
+                    if (r <= 0.1) continue;
+
+                    var cx = MapX(cu, cv);
+                    var cy = MapY(cu, cv);
+                    var rPaper = Math.Min(Math.Max(r * scale, 1.0), stripThicknessPaper * 0.42);
+                    canvas.AddCircle(LayoutStyle.LayerDrilling, cx, cy, rPaper,
+                        LayoutStyle.ColorCutoutStroke, 0.85, LayoutStyle.ColorCutoutFill);
+                    canvas.DrawCrosshair(LayoutStyle.LayerDrilling, cx, cy, rPaper + 0.45, LayoutStyle.ColorCutoutStroke);
+
+                    var box = new RectBounds(cx - rPaper, cy - rPaper, cx + rPaper, cy + rPaper);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", cx, cy, box, AllowInside: false, preferDir));
+                    break;
+                }
+                case "fillet":
+                {
+                    var r = c.RadiusMm ?? 0;
+                    if (r <= 0.1) continue;
+                    var (cu, cv) = ResolveFilletCorner(c.Corner, uMax, vMax);
+                    var cx = MapX(cu, cv);
+                    var cy = MapY(cu, cv);
+                    var rPaper = Math.Min(Math.Max(r * scale, 1.2), stripThicknessPaper * 0.45);
+                    canvas.AddCircle(LayoutStyle.LayerDrilling, cx, cy, rPaper * 0.6,
+                        LayoutStyle.ColorCutoutStroke, 0.8, LayoutStyle.ColorCutoutFill);
+                    var box = new RectBounds(cx - rPaper, cy - rPaper, cx + rPaper, cy + rPaper);
+                    result.Add(new CutoutGeom(c, $"В-{c.Index}", cx, cy, box, AllowInside: false, preferDir));
+                    break;
+                }
+            }
+        }
+
+        return result.ToArray();
     }
 
     private static void DrawCoordinateTicks(
@@ -494,50 +1097,143 @@ internal sealed class LayoutPanelPagesComposer
         double scale,
         int baseW,
         int baseH,
-        IReadOnlyList<LayoutHoleSpec> holes)
+        IReadOnlyList<LayoutHoleSpec> holes,
+        IReadOnlyList<LayoutCutoutShapeSpec> cutouts)
     {
-        var us = new HashSet<double>();
-        var vs = new HashSet<double>();
+        var uMarks = new Dictionary<double, TickSource>();
+        var vMarks = new Dictionary<double, TickSource>();
+
+        static void AddTick(Dictionary<double, TickSource> map, double val, TickSource src, double? minExclusive = null, double? maxExclusive = null)
+        {
+            var r = Math.Round(val, 2);
+            if (minExclusive is { } lo && r <= lo + 0.05) return;
+            if (maxExclusive is { } hi && r >= hi - 0.05) return;
+            map[r] = map.TryGetValue(r, out var existing) ? existing | src : src;
+        }
+
         foreach (var h in holes)
         {
             if (h.FaceNumber is 5 or 6)
             {
-                us.Add(h.UMm);
-                vs.Add(h.VMm);
+                AddTick(uMarks, h.UMm, TickSource.Hole);
+                AddTick(vMarks, h.VMm, TickSource.Hole);
             }
             else if (h.FaceNumber is 1 or 2)
             {
-                us.Add(h.UMm);
+                AddTick(uMarks, h.UMm, TickSource.Hole);
             }
             else if (h.FaceNumber is 3 or 4)
             {
-                vs.Add(h.UMm);
+                AddTick(vMarks, h.UMm, TickSource.Hole);
             }
         }
 
-        var uEntries = us
-            .Select(u => (Tx: baseW == 4 ? px + (wMm - u) * scale : px + u * scale, Val: u))
+        foreach (var c in cutouts)
+        {
+            if (c.FaceNumber is 5 or 6)
+            {
+                switch (c.Kind)
+                {
+                    case "rect":
+                        if (c.UMm is { } ru && c.WidthUMm is { } wu)
+                        {
+                            AddTick(uMarks, ru, TickSource.Cutout, 0, wMm);
+                            AddTick(uMarks, ru + wu, TickSource.Cutout, 0, wMm);
+                        }
+                        if (c.VMm is { } rv && c.HeightVMm is { } hv)
+                        {
+                            AddTick(vMarks, rv, TickSource.Cutout, 0, hMm);
+                            AddTick(vMarks, rv + hv, TickSource.Cutout, 0, hMm);
+                        }
+                        break;
+                    case "circle":
+                        if (c.UMm is { } cu) AddTick(uMarks, cu, TickSource.Cutout, 0, wMm);
+                        if (c.VMm is { } cv) AddTick(vMarks, cv, TickSource.Cutout, 0, hMm);
+                        break;
+                    case "fillet":
+                        if (c.RadiusMm is { } r && r > 0.1)
+                        {
+                            var uTan = c.Corner is "u1_v0" or "u1_v1" ? wMm - r : r;
+                            var vTan = c.Corner is "u0_v1" or "u1_v1" ? hMm - r : r;
+                            AddTick(uMarks, uTan, TickSource.Cutout, 0, wMm);
+                            AddTick(vMarks, vTan, TickSource.Cutout, 0, hMm);
+                        }
+                        break;
+                }
+            }
+            else if (c.FaceNumber is 1 or 2)
+            {
+                switch (c.Kind)
+                {
+                    case "rect":
+                        if (c.UMm is { } ru && c.WidthUMm is { } wu)
+                        {
+                            AddTick(uMarks, ru, TickSource.Cutout, 0, wMm);
+                            AddTick(uMarks, ru + wu, TickSource.Cutout, 0, wMm);
+                        }
+                        break;
+                    case "circle":
+                        if (c.UMm is { } cu) AddTick(uMarks, cu, TickSource.Cutout, 0, wMm);
+                        break;
+                    case "fillet":
+                        if (c.RadiusMm is { } r && r > 0.1)
+                        {
+                            var uTan = c.Corner is "u1_v0" or "u1_v1" ? wMm - r : r;
+                            AddTick(uMarks, uTan, TickSource.Cutout, 0, wMm);
+                        }
+                        break;
+                }
+            }
+            else if (c.FaceNumber is 3 or 4)
+            {
+                switch (c.Kind)
+                {
+                    case "rect":
+                        if (c.UMm is { } ru && c.WidthUMm is { } wu)
+                        {
+                            AddTick(vMarks, ru, TickSource.Cutout, 0, hMm);
+                            AddTick(vMarks, ru + wu, TickSource.Cutout, 0, hMm);
+                        }
+                        break;
+                    case "circle":
+                        if (c.UMm is { } cu) AddTick(vMarks, cu, TickSource.Cutout, 0, hMm);
+                        break;
+                    case "fillet":
+                        if (c.RadiusMm is { } r && r > 0.1)
+                        {
+                            var vTan = c.Corner is "u1_v0" or "u1_v1" ? hMm - r : r;
+                            AddTick(vMarks, vTan, TickSource.Cutout, 0, hMm);
+                        }
+                        break;
+                }
+            }
+        }
+
+        var uEntries = uMarks
+            .Select(kvp => (Tx: baseW == 4 ? px + (wMm - kvp.Key) * scale : px + kvp.Key * scale, Val: kvp.Key, Src: kvp.Value))
             .OrderBy(e => e.Tx);
         var lastX = double.NegativeInfinity;
-        foreach (var (tx, u) in uEntries)
+        foreach (var (tx, u, src) in uEntries)
         {
             if (tx - lastX < 6.5) continue;
-            canvas.AddLine(LayoutStyle.LayerAnnot, tx, py, tx, py - 2.0, LayoutStyle.ColorDim, 0.4);
+            var color = src == TickSource.Cutout ? LayoutStyle.ColorCutoutStroke : LayoutStyle.ColorDim;
+            canvas.AddLine(LayoutStyle.LayerAnnot, tx, py, tx, py - 2.0, color, 0.4);
             canvas.AddText(LayoutStyle.LayerAnnot, LayoutStyle.FormatNum(u), tx, py - 2.3,
-                LayoutStyle.AnchorBottomCenter, size: 5.4, color: LayoutStyle.ColorDim, align: LayoutStyle.AlignCenter);
+                LayoutStyle.AnchorBottomCenter, size: 5.4, color: color, align: LayoutStyle.AlignCenter);
             lastX = tx;
         }
 
-        var vEntries = vs
-            .Select(v => (Ty: baseH == 2 ? py + v * scale : py + (hMm - v) * scale, Val: v))
+        var vEntries = vMarks
+            .Select(kvp => (Ty: baseH == 2 ? py + kvp.Key * scale : py + (hMm - kvp.Key) * scale, Val: kvp.Key, Src: kvp.Value))
             .OrderBy(e => e.Ty);
         var lastY = double.NegativeInfinity;
-        foreach (var (ty, v) in vEntries)
+        foreach (var (ty, v, src) in vEntries)
         {
             if (ty - lastY < 5.0) continue;
-            canvas.AddLine(LayoutStyle.LayerAnnot, px + pw, ty, px + pw + 2.0, ty, LayoutStyle.ColorDim, 0.4);
+            var color = src == TickSource.Cutout ? LayoutStyle.ColorCutoutStroke : LayoutStyle.ColorDim;
+            canvas.AddLine(LayoutStyle.LayerAnnot, px + pw, ty, px + pw + 2.0, ty, color, 0.4);
             canvas.AddText(LayoutStyle.LayerAnnot, LayoutStyle.FormatNum(v), px + pw + 2.3, ty,
-                LayoutStyle.AnchorCenterLeft, size: 5.4, color: LayoutStyle.ColorDim);
+                LayoutStyle.AnchorCenterLeft, size: 5.4, color: color);
             lastY = ty;
         }
     }
@@ -663,8 +1359,7 @@ internal sealed class LayoutPanelPagesComposer
 
             foreach (var pb in placedLabels)
             {
-                if (box.X1 < pb.X2 + 0.45 && box.X2 > pb.X1 - 0.45 &&
-                    box.Y1 < pb.Y2 + 0.40 && box.Y2 > pb.Y1 - 0.40)
+                if (BoxesOverlap(box, pb, 0.45, 0.40))
                 {
                     score += 1000.0;
                 }
@@ -672,12 +1367,7 @@ internal sealed class LayoutPanelPagesComposer
 
             foreach (var hg in allHoles)
             {
-                var nearestX = Math.Clamp(hg.Cx, box.X1, box.X2);
-                var nearestY = Math.Clamp(hg.Cy, box.Y1, box.Y2);
-                var dx = hg.Cx - nearestX;
-                var dy = hg.Cy - nearestY;
-                var minClear = hg.R + 0.45;
-                if (dx * dx + dy * dy < minClear * minClear)
+                if (BoxOverlapsCircle(box, hg.Cx, hg.Cy, hg.R + 0.45))
                 {
                     score += 500.0;
                 }
@@ -706,6 +1396,19 @@ internal sealed class LayoutPanelPagesComposer
             chosen.Anchor, size: fontSize, bold: true, color: color, align: chosen.Align);
     }
 
+    private static bool BoxesOverlap(CalloutBox a, CalloutBox b, double marginX, double marginY) =>
+        a.X1 < b.X2 + marginX && a.X2 > b.X1 - marginX &&
+        a.Y1 < b.Y2 + marginY && a.Y2 > b.Y1 - marginY;
+
+    private static bool BoxOverlapsCircle(CalloutBox box, double cx, double cy, double minClear)
+    {
+        var nearestX = Math.Clamp(cx, box.X1, box.X2);
+        var nearestY = Math.Clamp(cy, box.Y1, box.Y2);
+        var dx = cx - nearestX;
+        var dy = cy - nearestY;
+        return dx * dx + dy * dy < minClear * minClear;
+    }
+
     private static CalloutBox EstimateCalloutBox(double lx, double ly, string anchor, double w, double h, double pad) =>
         anchor switch
         {
@@ -718,14 +1421,6 @@ internal sealed class LayoutPanelPagesComposer
             LayoutStyle.AnchorTopLeft => new CalloutBox(lx + pad, lx + pad + w, ly + pad, ly + pad + h),
             _ => new CalloutBox(lx - pad - w, lx - pad, ly + pad, ly + pad + h)
         };
-
-    private static int HolesFirstPageFor(LayoutUniquePanelSpec panel)
-    {
-        var cardH = BuildPanelInfoCardLayout(panel, 1.0, PanelInfoCardWMm).Height;
-        var holesMaxH = PanelRightColMaxHMm - cardH - PanelCardHolesGapMm;
-        var maxRows = Math.Max((int)Math.Floor((holesMaxH - 6.2 - 5.5) / 4.6), 5);
-        return Math.Min(HolesRowsFirstPage, maxRows);
-    }
 
     private static PanelInfoLayout BuildPanelInfoCardLayout(LayoutUniquePanelSpec panel, double scaleDenom, double w)
     {
@@ -793,23 +1488,39 @@ internal sealed class LayoutPanelPagesComposer
         return h;
     }
 
-    private static void DrawHolesTable(
+    private static void DrawEmptyNotice(LayoutPageCanvas canvas, double x, double y, double w, string message)
+    {
+        canvas.AddRect(LayoutStyle.LayerDrawing, x, y, w, 18.0, LayoutStyle.ColorGrid, 0.5, LayoutStyle.ColorPanelBg);
+        canvas.AddText(LayoutStyle.LayerAnnot, message, x + w / 2.0, y + 9.0,
+            LayoutStyle.AnchorCenterCenter, size: 8.0, color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignCenter);
+    }
+
+    private static double DrawHolesTable(
         LayoutPageCanvas canvas,
         LayoutHoleSpec[] holes,
         double x,
         double y,
         double w,
         double maxH,
+        string? sectionTitle,
         string emptyMessage,
-        bool truncatedNote)
+        string? footerNote)
     {
         if (holes.Length == 0)
         {
-            if (string.IsNullOrEmpty(emptyMessage)) return;
-            canvas.AddRect(LayoutStyle.LayerDrawing, x, y, w, 18.0, LayoutStyle.ColorGrid, 0.5, LayoutStyle.ColorPanelBg);
-            canvas.AddText(LayoutStyle.LayerAnnot, emptyMessage, x + w / 2.0, y + 9.0,
-                LayoutStyle.AnchorCenterCenter, size: 8.0, color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignCenter);
-            return;
+            if (string.IsNullOrEmpty(emptyMessage)) return 0.0;
+            DrawEmptyNotice(canvas, x, y, w, emptyMessage);
+            return 18.0;
+        }
+
+        var curY = y;
+        var titleSpace = 0.0;
+        if (!string.IsNullOrEmpty(sectionTitle))
+        {
+            canvas.AddText(LayoutStyle.LayerAnnot, sectionTitle, x, curY + 2.2,
+                LayoutStyle.AnchorCenterLeft, size: 6.8, bold: true, color: LayoutStyle.ColorInk);
+            curY += TableTitleHMm;
+            titleSpace = TableTitleHMm;
         }
 
         string[] headers = ["№", "Грань", "U, мм", "V, мм", "Ø×Гл.", "Тип"];
@@ -817,11 +1528,11 @@ internal sealed class LayoutPanelPagesComposer
         var scaleW = w / baseWidths.Sum();
         var colWidths = baseWidths.Select(cw => cw * scaleW).ToArray();
 
-        var footerSpace = truncatedNote ? 5.5 : 0.0;
-        const double headerH = 6.2;
-        var rowH = Math.Min(5.1, (maxH - headerH - footerSpace) / Math.Max(holes.Length, 1));
+        var hasFooter = !string.IsNullOrEmpty(footerNote);
+        var footerSpace = hasFooter ? TableFooterHMm : 0.0;
+        var rowH = Math.Min(TableMaxRowHMm, (maxH - titleSpace - TableHeaderHMm - footerSpace) / Math.Max(holes.Length, 1));
         var rowHeights = new double[holes.Length + 1];
-        rowHeights[0] = headerH;
+        rowHeights[0] = TableHeaderHMm;
         for (var i = 1; i < rowHeights.Length; i++) rowHeights[i] = rowH;
 
         var cells = new List<IReadOnlyList<LayoutRenderTableCell>>(holes.Length + 1);
@@ -861,18 +1572,238 @@ internal sealed class LayoutPanelPagesComposer
             cells.Add(rowCells);
         }
 
-        var totalH = headerH + rowH * holes.Length;
-        canvas.AddTable(LayoutStyle.LayerAnnot, x, y, w, totalH, colWidths, rowHeights, cells);
+        var tableH = TableHeaderHMm + rowH * holes.Length;
+        canvas.AddTable(LayoutStyle.LayerAnnot, x, curY, w, tableH, colWidths, rowHeights, cells);
 
-        if (truncatedNote)
+        if (hasFooter)
         {
-            canvas.AddText(LayoutStyle.LayerAnnot, "Продолжение таблицы отверстий см. на следующем листе →",
-                x + w, y + totalH + 3.2, LayoutStyle.AnchorCenterRight, size: 6.5, bold: true,
+            canvas.AddText(LayoutStyle.LayerAnnot, footerNote!,
+                x + w, curY + tableH + 3.2, LayoutStyle.AnchorCenterRight, size: 6.3, bold: true,
                 color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignRight);
+        }
+
+        return titleSpace + tableH + footerSpace;
+    }
+
+    private static double DrawCutoutsTable(
+        LayoutPageCanvas canvas,
+        LayoutUniquePanelSpec panel,
+        LayoutCutoutShapeSpec[] cutouts,
+        double x,
+        double y,
+        double w,
+        double maxH,
+        string? sectionTitle,
+        string? footerNote)
+    {
+        if (cutouts.Length == 0) return 0.0;
+
+        var curY = y;
+        var titleSpace = 0.0;
+        if (!string.IsNullOrEmpty(sectionTitle))
+        {
+            canvas.AddText(LayoutStyle.LayerAnnot, sectionTitle, x, curY + 2.2,
+                LayoutStyle.AnchorCenterLeft, size: 6.8, bold: true, color: LayoutStyle.ColorCutoutStroke);
+            curY += TableTitleHMm;
+            titleSpace = TableTitleHMm;
+        }
+
+        string[] headers = ["№", "Грань", "U, мм", "V, мм", "Размер", "Тип"];
+        double[] baseWidths = [9.0, 13.5, 17.5, 16.0, 18.5, 17.5];
+        var scaleW = w / baseWidths.Sum();
+        var colWidths = baseWidths.Select(cw => cw * scaleW).ToArray();
+
+        var hasFooter = !string.IsNullOrEmpty(footerNote);
+        var footerSpace = hasFooter ? TableFooterHMm : 0.0;
+        var rowH = Math.Min(TableMaxRowHMm, (maxH - titleSpace - TableHeaderHMm - footerSpace) / Math.Max(cutouts.Length, 1));
+        var rowHeights = new double[cutouts.Length + 1];
+        rowHeights[0] = TableHeaderHMm;
+        for (var i = 1; i < rowHeights.Length; i++) rowHeights[i] = rowH;
+
+        var cells = new List<IReadOnlyList<LayoutRenderTableCell>>(cutouts.Length + 1);
+        cells.Add(headers.Select(h => new LayoutRenderTableCell(h, 6.3, true, LayoutStyle.ColorInk, LayoutStyle.AlignCenter, LayoutStyle.ColorTableHeaderBg)).ToArray());
+
+        var fontSize = w >= 150.0 ? 6.4 : 5.9;
+
+        for (var idx = 0; idx < cutouts.Length; idx++)
+        {
+            var c = cutouts[idx];
+            var bg = idx % 2 == 1 ? LayoutStyle.ColorPanelBg : LayoutStyle.ColorWhite;
+            var (uStr, vStr, sizeStr, typeStr) = FormatCutoutRow(panel, c);
+            var faceStr = $"{c.FaceNumber}:{c.FaceCode}";
+
+            string[] vals =
+            [
+                $"В-{c.Index}",
+                faceStr,
+                uStr,
+                vStr,
+                sizeStr,
+                typeStr
+            ];
+
+            var rowCells = new LayoutRenderTableCell[headers.Length];
+            for (var ci = 0; ci < headers.Length; ci++)
+            {
+                var align = ci == 5 ? LayoutStyle.AlignLeft : LayoutStyle.AlignCenter;
+                var color = ci is 0 or 1 ? LayoutStyle.ColorCutoutStroke : LayoutStyle.ColorInk;
+                rowCells[ci] = new LayoutRenderTableCell(vals[ci], fontSize, ci == 0, color, align, bg);
+            }
+            cells.Add(rowCells);
+        }
+
+        var tableH = TableHeaderHMm + rowH * cutouts.Length;
+        canvas.AddTable(LayoutStyle.LayerAnnot, x, curY, w, tableH, colWidths, rowHeights, cells);
+
+        if (hasFooter)
+        {
+            canvas.AddText(LayoutStyle.LayerAnnot, footerNote!,
+                x + w, curY + tableH + 3.2, LayoutStyle.AnchorCenterRight, size: 6.3, bold: true,
+                color: LayoutStyle.ColorMuted, align: LayoutStyle.AlignRight);
+        }
+
+        return titleSpace + tableH + footerSpace;
+    }
+
+    private static (string U, string V, string Size, string Type) FormatCutoutRow(
+        LayoutUniquePanelSpec panel,
+        LayoutCutoutShapeSpec c)
+    {
+        var (uMax, vMax, _) = PanelFaces.GetDimensions(panel.WidthMm, panel.HeightMm, panel.ThicknessMm, c.FaceNumber);
+
+        switch (c.Kind)
+        {
+            case "rect":
+            {
+                var u0 = c.UMm ?? 0;
+                var v0 = c.VMm ?? 0;
+                var wu = c.WidthUMm ?? 0;
+                var hv = c.HeightVMm ?? 0;
+                var u1 = Math.Round(u0 + wu, 2);
+                var v1 = Math.Round(v0 + hv, 2);
+
+                var uStr = $"{LayoutStyle.FormatNum(u0)}–{LayoutStyle.FormatNum(u1)}";
+                var vStr = $"{LayoutStyle.FormatNum(v0)}–{LayoutStyle.FormatNum(v1)}";
+                var sizeStr = c.CornerRadiusMm is { } cr && cr > 0.05
+                    ? $"{LayoutStyle.FormatNum(wu)}×{LayoutStyle.FormatNum(hv)} r{LayoutStyle.FormatNum(cr)}"
+                    : $"{LayoutStyle.FormatNum(wu)}×{LayoutStyle.FormatNum(hv)}";
+
+                var touchesU = u0 <= 0.05 || u1 >= uMax - 0.05;
+                var touchesV = v0 <= 0.05 || v1 >= vMax - 0.05;
+                var typeStr = touchesU && touchesV
+                    ? "Угл. выпил"
+                    : touchesU || touchesV
+                        ? "Выпил"
+                        : "Внутр. паз";
+
+                return (uStr, vStr, sizeStr, typeStr);
+            }
+            case "circle":
+            {
+                var cu = c.UMm ?? 0;
+                var cv = c.VMm ?? 0;
+                var r = c.RadiusMm ?? 0;
+                return (
+                    LayoutStyle.FormatNum(cu),
+                    LayoutStyle.FormatNum(cv),
+                    $"Ø{LayoutStyle.FormatNum(r * 2.0)} (R{LayoutStyle.FormatNum(r)})",
+                    "Круг (ц.)");
+            }
+            case "fillet":
+            {
+                var r = c.RadiusMm ?? 0;
+                var (cu, cv) = ResolveFilletCorner(c.Corner, uMax, vMax);
+                var cornerCode = FormatFilletCornerLabel(panel, c.FaceNumber, c.Corner);
+                return (
+                    LayoutStyle.FormatNum(cu),
+                    LayoutStyle.FormatNum(cv),
+                    $"R{LayoutStyle.FormatNum(r)}",
+                    $"Скр. {cornerCode}");
+            }
+            default:
+                return (
+                    c.UMm is { } u ? LayoutStyle.FormatNum(u) : "—",
+                    c.VMm is { } v ? LayoutStyle.FormatNum(v) : "—",
+                    "—",
+                    c.Kind);
         }
     }
 
+    private static (double U, double V) ResolveFilletCorner(string? corner, double uMax, double vMax) =>
+        corner switch
+        {
+            "u1_v0" => (uMax, 0.0),
+            "u0_v1" => (0.0, vMax),
+            "u1_v1" => (uMax, vMax),
+            _ => (0.0, 0.0)
+        };
+
+    private static string FormatFilletCornerLabel(LayoutUniquePanelSpec panel, int faceNumber, string? corner)
+    {
+        var (uBaseFace, vBaseFace) = faceNumber switch
+        {
+            1 or 2 => (panel.BaseWFace, panel.BaseTFace),
+            3 or 4 => (panel.BaseHFace, panel.BaseTFace),
+            _ => (panel.BaseWFace, panel.BaseHFace)
+        };
+
+        var uFace = corner is "u1_v0" or "u1_v1" ? PanelFaces.GetOppositeFace(uBaseFace) : uBaseFace;
+        var vFace = corner is "u0_v1" or "u1_v1" ? PanelFaces.GetOppositeFace(vBaseFace) : vBaseFace;
+        return $"{PanelFaces.Get(uFace).Code}/{PanelFaces.Get(vFace).Code}";
+    }
+
+    private static int FitTableRows(double availH, int cap, bool hasTitle, bool hasFooter)
+    {
+        var overhead = TableHeaderHMm + (hasTitle ? TableTitleHMm : 0.0) + (hasFooter ? TableFooterHMm : 0.0);
+        var rows = (int)Math.Floor((availH - overhead) / TableMinRowHMm);
+        return Math.Clamp(rows, 0, cap);
+    }
+
+    private static double MinTableHeight(int rowCount, bool hasTitle, bool hasFooter) =>
+        TableHeaderHMm + (hasTitle ? TableTitleHMm : 0.0) + (hasFooter ? TableFooterHMm : 0.0) + rowCount * TableMinRowHMm;
+
+    private static double PreferredTableHeight(int rowCount, bool hasTitle, bool hasFooter) =>
+        TableHeaderHMm + (hasTitle ? TableTitleHMm : 0.0) + (hasFooter ? TableFooterHMm : 0.0) + rowCount * TableMaxRowHMm;
+
+    private static int CeilDiv(int count, int pageSize) =>
+        count <= 0 ? 0 : (int)Math.Ceiling(count / (double)pageSize);
+
+    [Flags]
+    private enum TickSource
+    {
+        None = 0,
+        Hole = 1,
+        Cutout = 2
+    }
+
+    private enum CalloutDirection
+    {
+        Above,
+        Below,
+        Left,
+        Right
+    }
+
+    private sealed record PanelTablesPlan(
+        int FirstPageHoles,
+        int FirstPageCutouts,
+        bool ShowHolesTitle,
+        bool ShowCutoutsTitle,
+        int HolesContPages,
+        int CutoutsContPages)
+    {
+        public int TotalPageCount => 1 + HolesContPages + CutoutsContPages;
+    }
+
     private sealed record HoleGeom(LayoutHoleSpec Hole, double Cx, double Cy, double Dia, double R);
+    private sealed record CutoutGeom(
+        LayoutCutoutShapeSpec Spec,
+        string Label,
+        double Cx,
+        double Cy,
+        RectBounds Box,
+        bool AllowInside,
+        CalloutDirection PreferDirection);
     private readonly record struct CalloutBox(double X1, double X2, double Y1, double Y2);
     private readonly record struct RectBounds(double MinX, double MinY, double MaxX, double MaxY);
     private sealed record PanelInfoLine(string Text, double RelY, bool Bold, string Color);
