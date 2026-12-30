@@ -11,14 +11,14 @@ module SketchupLink
       def execute(request)
         require_keys_with_optional(
           request,
-          %w[command project_id project_name session_token],
-          %w[name container_id]
+          %i[command project_id project_name session_token],
+          %i[name container_id]
         )
         authenticate(request)
 
-        project_id = request['project_id']
-        project_name = request['project_name']
-        name = request['name']
+        project_id = request[:project_id]
+        project_name = request[:project_name]
+        name = request[:name]
         validate_id!(project_id, 'project id')
         raise ArgumentError, 'project_name must be a string.' unless project_name.nil? || project_name.is_a?(String)
         unless name.nil? || (name.is_a?(String) && name.strip.length.between?(1, MAX_NAME_LENGTH))
@@ -28,8 +28,8 @@ module SketchupLink
         model = Sketchup.active_model
         registry = SketchupLink.object_registry
         parent = nil
-        unless request['container_id'].nil?
-          parent = container!(request['container_id'], model)
+        unless request[:container_id].nil?
+          parent = container!(request[:container_id], model)
           ensure_project!(parent, project_id, model)
         end
 

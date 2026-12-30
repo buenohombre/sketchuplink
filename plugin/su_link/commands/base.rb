@@ -15,7 +15,7 @@ module SketchupLink
       end
 
       def authenticate(request)
-        SketchupLink.authenticate_session(request['session_token'])
+        SketchupLink.authenticate_session(request[:session_token])
       end
 
       def response(command, values = {})

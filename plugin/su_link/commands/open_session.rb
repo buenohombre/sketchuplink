@@ -4,7 +4,7 @@ module SketchupLink
   module Commands
     class OpenSession < Base
       def execute(request)
-        require_keys(request, %w[command])
+        require_keys(request, %i[command])
         SketchupLink.create_session
       end
     end

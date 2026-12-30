@@ -13,18 +13,18 @@ module SketchupLink
     class SaveProject < Base
 
       def execute(request)
-        require_keys(request, %w[allow_empty command project_id project_name session_token])
+        require_keys(request, %i[allow_empty command project_id project_name session_token])
         authenticate(request)
 
-        project_id = request['project_id']
-        project_name = request['project_name']
+        project_id = request[:project_id]
+        project_name = request[:project_name]
         unless project_id.is_a?(String) && project_id.match?(ID_PATTERN)
           raise ArgumentError, "Invalid project id: #{project_id.inspect}."
         end
         raise ArgumentError, 'project_name must be a string.' unless project_name.nil? || project_name.is_a?(String)
 
         model = Sketchup.active_model
-        ProjectSync.ensure_project_in_model!(model, project_id, project_name, request['allow_empty'])
+        ProjectSync.ensure_project_in_model!(model, project_id, project_name, request[:allow_empty])
         bind_project(model, project_id, project_name)
 
         containers = ProjectSync.snapshot(model)[project_id] || []

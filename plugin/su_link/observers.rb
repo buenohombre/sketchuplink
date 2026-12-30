@@ -47,6 +47,7 @@ module SketchupLink
       private
 
       def reload(model)
+        FaceHighlightOverlay.clear(model)
         registry = SketchupLink.object_registry
         before = registry.ids
         registry.reload_from_model(model)
@@ -103,8 +104,9 @@ module SketchupLink
 
       private
 
-      def notify(_selection)
+      def notify(selection)
         Observers.safely('SelectionObserver') do
+          FaceHighlightOverlay.on_selection_changed(selection&.model || Sketchup.active_model)
           SelectionNotifier.schedule
         end
       end

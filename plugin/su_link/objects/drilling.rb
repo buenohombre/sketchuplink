@@ -53,7 +53,7 @@ module SketchupLink
       dict.each_pair do |_key, json|
         next unless json.is_a?(String)
 
-        parsed = JSON.parse(json)
+        parsed = JSON.parse(json, symbolize_names: true)
         result << from_hash(parsed)
       rescue StandardError => error
         puts "SketchUp Link could not restore drilling: #{error.class}: #{error.message}"

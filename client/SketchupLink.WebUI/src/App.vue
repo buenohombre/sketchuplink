@@ -778,6 +778,79 @@ const formatBytes = (bytes) => {
 
 const formatPages = (count) => plural(count, 'лист', 'листа', 'листов')
 
+// Cutting workshop parameters sent to LayOut report generation (persisted in localStorage).
+const CUTTING_OPTIONS_KEY = 'sketchupLink.cuttingOptions'
+const SHEET_PRESETS = [
+  { label: '2800×2070', title: 'ЛДСП Egger (2800 × 2070 мм)', length: 2800, width: 2070 },
+  { label: '2750×1830', title: 'ЛДСП Кроношпан / Свеза (2750 × 1830 мм)', length: 2750, width: 1830 },
+  { label: '2440×1220', title: 'Фанера / МДФ (2440 × 1220 мм)', length: 2440, width: 1220 },
+]
+const DEFAULT_CUTTING_OPTIONS = {
+  sheet_length_mm: 2800,
+  sheet_width_mm: 2070,
+  kerf_mm: 4,
+  trim_mm: 10,
+}
+
+function loadCuttingOptions() {
+  try {
+    const raw = localStorage.getItem(CUTTING_OPTIONS_KEY)
+    if (!raw) return { ...DEFAULT_CUTTING_OPTIONS }
+    const parsed = JSON.parse(raw)
+    const length = Number(parsed?.sheet_length_mm)
+    const width = Number(parsed?.sheet_width_mm)
+    const kerf = Number(parsed?.kerf_mm)
+    const trim = Number(parsed?.trim_mm)
+    return {
+      sheet_length_mm: Number.isFinite(length) && length >= 300 && length <= 10000 ? length : DEFAULT_CUTTING_OPTIONS.sheet_length_mm,
+      sheet_width_mm: Number.isFinite(width) && width >= 300 && width <= 10000 ? width : DEFAULT_CUTTING_OPTIONS.sheet_width_mm,
+      kerf_mm: Number.isFinite(kerf) && kerf >= 0 && kerf <= 50 ? kerf : DEFAULT_CUTTING_OPTIONS.kerf_mm,
+      trim_mm: Number.isFinite(trim) && trim >= 0 && trim <= 200 ? trim : DEFAULT_CUTTING_OPTIONS.trim_mm,
+    }
+  } catch {
+    return { ...DEFAULT_CUTTING_OPTIONS }
+  }
+}
+
+const cuttingOptions = reactive(loadCuttingOptions())
+const isValidCuttingOptions = computed(() => {
+  const length = Number(cuttingOptions.sheet_length_mm)
+  const width = Number(cuttingOptions.sheet_width_mm)
+  const kerf = Number(cuttingOptions.kerf_mm)
+  const trim = Number(cuttingOptions.trim_mm)
+  return (
+    Number.isFinite(length) && length >= 300 && length <= 10000 &&
+    Number.isFinite(width) && width >= 300 && width <= 10000 &&
+    Number.isFinite(kerf) && kerf >= 0 && kerf <= 50 &&
+    Number.isFinite(trim) && trim >= 0 && trim <= 200 &&
+    length - 2 * trim >= 100 &&
+    width - 2 * trim >= 100
+  )
+})
+watch(
+  cuttingOptions,
+  () => {
+    if (isValidCuttingOptions.value) {
+      localStorage.setItem(CUTTING_OPTIONS_KEY, JSON.stringify({
+        sheet_length_mm: Number(cuttingOptions.sheet_length_mm),
+        sheet_width_mm: Number(cuttingOptions.sheet_width_mm),
+        kerf_mm: Number(cuttingOptions.kerf_mm),
+        trim_mm: Number(cuttingOptions.trim_mm),
+      }))
+    }
+  },
+  { deep: true },
+)
+
+function applySheetPreset(preset) {
+  cuttingOptions.sheet_length_mm = preset.length
+  cuttingOptions.sheet_width_mm = preset.width
+}
+
+const isActiveSheetPreset = (preset) =>
+  Math.abs(Number(cuttingOptions.sheet_length_mm) - preset.length) < 0.01 &&
+  Math.abs(Number(cuttingOptions.sheet_width_mm) - preset.width) < 0.01
+
 const downloadLayoutDrawingUrl = (drawing) =>
   `${projectUrl()}/layout-drawings/${encodeURIComponent(drawing.id)}/download`
 
@@ -791,11 +864,19 @@ async function refreshLayoutDrawings() {
 }
 
 function generateLayoutDrawing(container = null) {
+  if (!isValidCuttingOptions.value) {
+    error.value = 'Проверьте параметры раскроя: лист 300–10000 мм, пропил 0–50 мм, опиловка 0–200 мм.'
+    return
+  }
   const actionKey = container ? `layout:${container.id}` : 'layout'
   return run(actionKey, async () => {
     const result = await postJson(`${projectUrl()}/layout-drawings`, {
       container_id: container?.id ?? null,
       open_in_layout: true,
+      sheet_length_mm: Number(cuttingOptions.sheet_length_mm),
+      sheet_width_mm: Number(cuttingOptions.sheet_width_mm),
+      kerf_mm: Number(cuttingOptions.kerf_mm),
+      trim_mm: Number(cuttingOptions.trim_mm),
     })
     await refreshLayoutDrawings()
     drawingsCollapsed.value = false
@@ -1280,8 +1361,8 @@ onUnmounted(() => {
           <button
             class="button button-primary button-with-icon"
             type="button"
-            :disabled="!!busy || selectedSummary.panel_count === 0"
-            title="Сгенерировать чертёж мебели в LayOut (спецификация + 3D-вид + карты присадки), сохранить в PostgreSQL и открыть"
+            :disabled="!!busy || selectedSummary.panel_count === 0 || !isValidCuttingOptions"
+            title="Сгенерировать чертёж мебели в LayOut (спецификация + ведомость закупки + карты раскроя + карты присадки), сохранить в PostgreSQL и открыть"
             @click="generateLayoutDrawing()"
           >
             <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1383,12 +1464,78 @@ onUnmounted(() => {
           <button
             class="button button-secondary button-small"
             type="button"
-            :disabled="!!busy || selectedSummary.panel_count === 0"
-            title="Создать новый чертёж LayOut (A4, спецификация + карты присадки с группировкой одинаковых панелей) и сохранить в PostgreSQL"
+            :disabled="!!busy || selectedSummary.panel_count === 0 || !isValidCuttingOptions"
+            title="Создать новый чертёж LayOut (A4, спецификация + карты раскроя + карты присадки) и сохранить в PostgreSQL"
             @click="generateLayoutDrawing()"
           >
             {{ busy === 'layout' ? 'Генерация…' : '+ Новый чертёж' }}
           </button>
+        </div>
+
+        <div class="cutting-toolbar" role="group" aria-label="Параметры раскроя листа для отчёта LayOut">
+          <span class="panel-form-label">Раскрой, мм:</span>
+          <div class="cutting-presets" role="group" aria-label="Стандартные форматы листа">
+            <button
+              v-for="preset in SHEET_PRESETS"
+              :key="preset.label"
+              class="edge-preset-btn cutting-preset-btn"
+              :class="{ active: isActiveSheetPreset(preset) }"
+              type="button"
+              :title="preset.title"
+              @click="applySheetPreset(preset)"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+          <label class="size-field" title="Длина листа (мм)">
+            <span>Лист Д</span>
+            <input
+              v-model.number="cuttingOptions.sheet_length_mm"
+              class="text-input cutting-size-input"
+              type="number"
+              min="300"
+              max="10000"
+              step="1"
+              aria-label="Длина листа, мм"
+            />
+          </label>
+          <label class="size-field" title="Ширина листа (мм)">
+            <span>Ш</span>
+            <input
+              v-model.number="cuttingOptions.sheet_width_mm"
+              class="text-input cutting-size-input"
+              type="number"
+              min="300"
+              max="10000"
+              step="1"
+              aria-label="Ширина листа, мм"
+            />
+          </label>
+          <label class="size-field" title="Ширина пропила пилы (керф), мм">
+            <span>Пропил</span>
+            <input
+              v-model.number="cuttingOptions.kerf_mm"
+              class="text-input cutting-small-input"
+              type="number"
+              min="0"
+              max="50"
+              step="0.5"
+              aria-label="Ширина пропила, мм"
+            />
+          </label>
+          <label class="size-field" title="Опиловка (торцовка) краёв листа по периметру, мм">
+            <span>Опиловка</span>
+            <input
+              v-model.number="cuttingOptions.trim_mm"
+              class="text-input cutting-small-input"
+              type="number"
+              min="0"
+              max="200"
+              step="1"
+              aria-label="Опиловка краёв листа, мм"
+            />
+          </label>
+          <span v-if="!isValidCuttingOptions" class="cutting-error-hint">Неверные размеры листа / опиловки</span>
         </div>
 
         <div v-show="!drawingsCollapsed" id="layout-drawings-list" class="repository">

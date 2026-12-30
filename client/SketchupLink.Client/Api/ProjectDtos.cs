@@ -262,7 +262,11 @@ public sealed record LayoutDrawingListResponse(IReadOnlyList<LayoutDrawingSummar
 public sealed record GenerateLayoutDrawingRequest(
     string? Name = null,
     string? ContainerId = null,
-    bool OpenInLayout = true);
+    bool OpenInLayout = true,
+    double? SheetLengthMm = null,
+    double? SheetWidthMm = null,
+    double? KerfMm = null,
+    double? TrimMm = null);
 
 public sealed record GenerateLayoutDrawingResult(
     LayoutDrawingSummaryResponse Drawing,

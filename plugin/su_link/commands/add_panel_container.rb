@@ -8,20 +8,20 @@ module SketchupLink
       def execute(request)
         require_keys_with_optional(
           request,
-          %w[command session_token],
-          %w[name color panel_ids container_ids container_id]
+          %i[command session_token],
+          %i[name color panel_ids container_ids container_id]
         )
         authenticate(request)
 
         model = Sketchup.active_model
         registry = SketchupLink.object_registry
-        parent = container!(request['container_id']) unless request['container_id'].nil?
-        members = %w[panel_ids container_ids].flat_map do |key|
+        parent = container!(request[:container_id]) unless request[:container_id].nil?
+        members = %i[panel_ids container_ids].flat_map do |key|
           ids = request.fetch(key, [])
           raise ArgumentError, "#{key} must be a JSON array." unless ids.is_a?(Array)
           raise ArgumentError, "#{key} cannot contain duplicates." unless ids.uniq.length == ids.length
 
-          expected = key == 'panel_ids' ? Panel : PanelContainer
+          expected = key == :panel_ids ? Panel : PanelContainer
           ids.map do |id|
             object = registry.get(id)
             raise ArgumentError, "Object is not a #{expected.name.split('::').last}: #{id}" unless object.is_a?(expected)
@@ -32,8 +32,8 @@ module SketchupLink
 
         container = PanelContainer.new(
           id: "panel-container-#{SecureRandom.hex(8)}",
-          name: request['name'],
-          color: request['color'],
+          name: request[:name],
+          color: request[:color],
           container_id: parent&.id
         )
 

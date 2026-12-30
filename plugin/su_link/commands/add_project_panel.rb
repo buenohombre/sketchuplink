@@ -12,18 +12,18 @@ module SketchupLink
       def execute(request)
         require_keys(
           request,
-          %w[command container_id height_mm project_id session_token thickness_mm width_mm]
+          %i[command container_id height_mm project_id session_token thickness_mm width_mm]
         )
         authenticate(request)
 
         model = Sketchup.active_model
-        container = container!(request['container_id'], model)
-        ensure_project!(container, request['project_id'], model)
+        container = container!(request[:container_id], model)
+        ensure_project!(container, request[:project_id], model)
 
         AddPanel.new.create_panel(
-          width_mm: request['width_mm'],
-          height_mm: request['height_mm'],
-          thickness_mm: request['thickness_mm'],
+          width_mm: request[:width_mm],
+          height_mm: request[:height_mm],
+          thickness_mm: request[:thickness_mm],
           x_mm: next_free_x_mm(container, model),
           container_id: container.id
         )

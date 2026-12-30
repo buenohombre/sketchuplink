@@ -19,7 +19,8 @@ public static class LayoutDrawingSpecBuilder
     public static LayoutDrawingSpec Build(
         ProjectResponse project,
         string? containerId = null,
-        string? drawingName = null)
+        string? drawingName = null,
+        LayoutCuttingOptions? cuttingOptions = null)
     {
         IReadOnlyList<PanelContainerResponse> roots;
         string defaultTitle;
@@ -177,6 +178,8 @@ public static class LayoutDrawingSpecBuilder
             TotalAreaSqM: Math.Round(totalAreaSqM, 2),
             EdgeTotals: edgeTotals);
 
+        var cuttingPlan = CuttingPlanBuilder.Build(uniquePanels, cuttingOptions);
+
         return new LayoutDrawingSpec(
             ProjectId: project.Id,
             ProjectName: project.Name,
@@ -184,7 +187,8 @@ public static class LayoutDrawingSpecBuilder
             PageFormat: DefaultPageFormat,
             GeneratedAtIso: DateTimeOffset.Now.ToString("dd.MM.yyyy HH:mm", RuCulture),
             Summary: summary,
-            UniquePanels: uniquePanels);
+            UniquePanels: uniquePanels,
+            CuttingPlan: cuttingPlan);
     }
 
     private static void CollectPanels(
@@ -457,7 +461,8 @@ public sealed record LayoutDrawingSpec(
     [property: JsonPropertyName("page_format")] string PageFormat,
     [property: JsonPropertyName("generated_at")] string GeneratedAtIso,
     [property: JsonPropertyName("summary")] LayoutSummarySpec Summary,
-    [property: JsonPropertyName("unique_panels")] IReadOnlyList<LayoutUniquePanelSpec> UniquePanels);
+    [property: JsonPropertyName("unique_panels")] IReadOnlyList<LayoutUniquePanelSpec> UniquePanels,
+    [property: JsonPropertyName("cutting_plan")] LayoutCuttingPlanSpec CuttingPlan);
 
 public sealed record LayoutSummarySpec(
     [property: JsonPropertyName("total_panel_count")] int TotalPanelCount,

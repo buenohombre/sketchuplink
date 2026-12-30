@@ -7,10 +7,10 @@ module SketchupLink
     # thickness_mm, optional x_mm/y_mm/z_mm and container_id.
     class AddPanelsBatch < Base
       def execute(request)
-        require_keys(request, %w[command panels session_token])
+        require_keys(request, %i[command panels session_token])
         authenticate(request)
 
-        panels = request['panels']
+        panels = request[:panels]
         raise ArgumentError, 'panels must be a JSON array.' unless panels.is_a?(Array)
         raise ArgumentError, 'Batch cannot contain more than 1000 panels.' if panels.length > 1000
 
@@ -22,7 +22,6 @@ module SketchupLink
           panels.each do |properties|
             raise ArgumentError, 'Each panel must be a JSON object.' unless properties.is_a?(Hash)
 
-            properties = HashUtils.symbolize_keys(properties)
             created << creator.create_panel(
               width_mm: properties[:width_mm],
               height_mm: properties[:height_mm],

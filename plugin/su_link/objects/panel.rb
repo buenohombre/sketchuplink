@@ -30,7 +30,7 @@ module SketchupLink
       return nil unless width_mm && height_mm && thickness_mm
 
       raw_faces = group.get_attribute(DICT_NAME, 'faces')
-      parsed_faces = raw_faces.is_a?(String) ? JSON.parse(raw_faces) : nil
+      parsed_faces = raw_faces.is_a?(String) ? JSON.parse(raw_faces, symbolize_names: true) : nil
 
       panel = new(
         id: id,
@@ -1329,7 +1329,7 @@ module SketchupLink
         end
       when Hash
         raw_faces.each do |key, value|
-          number = key.to_i
+          number = key.to_s.to_i
           PanelFace.definition(number)
           if value.is_a?(Hash)
             value = HashUtils.symbolize_keys(value)

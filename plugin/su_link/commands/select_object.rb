@@ -11,12 +11,12 @@ module SketchupLink
       FACE_ID_PATTERN = /\A(.+):face:([1-6])\z/.freeze
 
       def execute(request)
-        require_keys(request, %w[command id session_token])
+        require_keys(request, %i[command id session_token])
         authenticate(request)
 
         model = Sketchup.active_model
         registry = SketchupLink.object_registry
-        id = request['id']
+        id = request[:id]
 
         face_match = FACE_ID_PATTERN.match(id)
         if face_match
@@ -29,17 +29,23 @@ module SketchupLink
           face_number = face_match[2].to_i
           ancestor_groups = panel.ancestors.map { |container| container.entity(model) }
           su_faces = panel.face_entities(face_number, model)
-          if su_faces.empty?
-            set_edit_context(model, ancestor_groups)
-            model.selection.clear
-            model.selection.add(panel_group)
-          else
-            set_edit_context(model, ancestor_groups + [panel_group])
-            model.selection.clear
-            model.selection.add(su_faces)
+          expected_selection_id = su_faces.empty? ? panel.id : id
+          FaceHighlightOverlay.without_selection_clear do
+            if su_faces.empty?
+              set_edit_context(model, ancestor_groups)
+              model.selection.clear
+              model.selection.add(panel_group)
+            else
+              set_edit_context(model, ancestor_groups + [panel_group])
+              model.selection.clear
+              model.selection.add(su_faces)
+            end
           end
+          FaceHighlightOverlay.highlight(model, panel, face_number, expected_selection_id: expected_selection_id)
           return response('select_object', id: id)
         end
+
+        FaceHighlightOverlay.clear(model)
 
         object = registry.find(id)
         if object

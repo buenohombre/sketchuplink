@@ -6,13 +6,13 @@ module SketchupLink
     # panel's SketchUp geometry (cutout markup and, for applied cutouts, 3D through-cuts).
     class SyncPanelCutouts < Base
       def execute(request)
-        require_keys(request, %w[command cutouts panel_id session_token])
+        require_keys(request, %i[command cutouts panel_id session_token])
         authenticate(request)
 
-        panel_id = request['panel_id']
+        panel_id = request[:panel_id]
         validate_id!(panel_id, 'panel_id')
 
-        raw_cutouts = request['cutouts']
+        raw_cutouts = request[:cutouts]
         raise ArgumentError, 'cutouts must be a JSON array.' unless raw_cutouts.is_a?(Array)
 
         cutouts = raw_cutouts.map do |item|

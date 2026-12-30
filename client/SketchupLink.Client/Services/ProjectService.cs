@@ -705,7 +705,14 @@ public sealed class ProjectService(
         CancellationToken cancellationToken)
     {
         var project = store.Find(projectId) ?? throw new ProjectNotFoundException(projectId);
-        var spec = LayoutDrawingSpecBuilder.Build(project, request?.ContainerId, request?.Name);
+        var cuttingOptions = new LayoutCuttingOptions(
+            SheetLengthMm: request?.SheetLengthMm ?? LayoutCuttingOptions.DefaultSheetLengthMm,
+            SheetWidthMm: request?.SheetWidthMm ?? LayoutCuttingOptions.DefaultSheetWidthMm,
+            KerfMm: request?.KerfMm ?? LayoutCuttingOptions.DefaultKerfMm,
+            TrimMm: request?.TrimMm ?? LayoutCuttingOptions.DefaultTrimMm,
+            AllowRotation: true);
+        var spec = LayoutDrawingSpecBuilder.Build(project, request?.ContainerId, request?.Name, cuttingOptions);
+        var renderDocument = Layout.LayoutDocumentComposer.Compose(spec);
 
         var tempDir = Path.Combine(Path.GetTempPath(), "SketchupLink");
         Directory.CreateDirectory(tempDir);
@@ -717,7 +724,7 @@ public sealed class ProjectService(
         try
         {
             var bridgeResult = await sketchupBridgeClient.ExportLayoutDrawingAsync(
-                spec,
+                renderDocument,
                 tempPath,
                 cancellationToken);
             pageCount = bridgeResult.PageCount;

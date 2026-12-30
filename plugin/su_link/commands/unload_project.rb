@@ -6,11 +6,11 @@ module SketchupLink
     # without notifying the server, so the project stays intact in PostgreSQL.
     class UnloadProject < Base
       def execute(request)
-        require_keys_with_optional(request, %w[command project_id session_token], %w[project_name])
+        require_keys_with_optional(request, %i[command project_id session_token], %i[project_name])
         authenticate(request)
 
-        project_id = request['project_id']
-        project_name = request['project_name']
+        project_id = request[:project_id]
+        project_name = request[:project_name]
         validate_id!(project_id, 'project id')
         raise ArgumentError, 'project_name must be a string.' unless project_name.nil? || project_name.is_a?(String)
 

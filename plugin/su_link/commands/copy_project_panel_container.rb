@@ -11,13 +11,13 @@ module SketchupLink
       MAX_NAME_LENGTH = 200
 
       def execute(request)
-        require_keys_with_optional(request, %w[command container_id project_id session_token], %w[name])
+        require_keys_with_optional(request, %i[command container_id project_id session_token], %i[name])
         authenticate(request)
 
         model = Sketchup.active_model
         registry = SketchupLink.object_registry
-        source = container!(request['container_id'], model)
-        ensure_project!(source, request['project_id'], model)
+        source = container!(request[:container_id], model)
+        ensure_project!(source, request[:project_id], model)
         source_group = source.entity(model)
         parent = source.parent_container
 
@@ -28,8 +28,8 @@ module SketchupLink
             source,
             parent,
             placement_next_to(source_group),
-            copy_name(request['name'], source.name),
-            parent ? nil : request['project_id'],
+            copy_name(request[:name], source.name),
+            parent ? nil : request[:project_id],
             registry,
             model
           )

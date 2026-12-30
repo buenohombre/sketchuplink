@@ -1,22 +1,22 @@
 ﻿param(
     [string]$BaseUrl = "http://127.0.0.1:43126",
     [string]$ProjectName = "Ячеистый верстак 1200x750x850 (1 лист фанеры 15мм)",
-    [double]$LengthMm = 1200,
-    [double]$WidthMm = 750,
-    [double]$HeightMm = 850,
-    [double]$ThicknessMm = 15,
-    [double]$BeamHeightMm = 150,
-    [double]$StretcherHeightMm = 75,
-    [double]$StretcherZMm = 150,
-    [double]$LegWidthMm = 105,
+    [int]$LengthMm = 1200,
+    [int]$WidthMm = 750,
+    [int]$HeightMm = 850,
+    [int]$ThicknessMm = 15,
+    [int]$BeamHeightMm = 150,
+    [int]$StretcherHeightMm = 75,
+    [int]$StretcherZMm = 150,
+    [int]$LegWidthMm = 105,
     [int]$LongitudinalBeamCount = 3,
     [int]$TransverseBeamCount = 5,
     [int]$MiddleJointSegments = 6,
     [bool]$ApplyCutouts = $true,
     [bool]$ApplyDrillings = $true,
     [switch]$AddBattenNotches,
-    [double]$BattenWidthMm = 45,
-    [double]$BattenDepthMm = 20,
+    [int]$BattenWidthMm = 45,
+    [int]$BattenDepthMm = 20,
     [string]$RootColor = "#D99B52",
     [string]$GridColor = "#D99B52",
     [string]$LegsColor = "#5B9BD5",
@@ -130,17 +130,28 @@ function New-PanelFaces {
     )
 }
 
+function Assert-IntegerMm {
+    param(
+        [double]$Value,
+        [string]$Label
+    )
+    if ([Math]::Abs($Value - [Math]::Round($Value)) -gt 1e-9) {
+        throw "Expected whole integer mm for '$Label', got $Value."
+    }
+    return [int][Math]::Round($Value)
+}
+
 function New-PanelChange {
     param(
         [string]$Id,
         [string]$ProjectId,
         [string]$ContainerId,
-        [double]$Width,
-        [double]$Height,
-        [double]$Thickness,
-        [double]$XMm,
-        [double]$YMm,
-        [double]$ZMm,
+        [int]$Width,
+        [int]$Height,
+        [int]$Thickness,
+        [int]$XMm,
+        [int]$YMm,
+        [int]$ZMm,
         [ValidateSet("Flat", "AlongX", "AlongY")]
         [string]$Orientation
     )
@@ -149,12 +160,12 @@ function New-PanelChange {
         id             = $Id
         project_id     = $ProjectId
         container_id   = $ContainerId
-        width_mm       = [Math]::Round($Width, 3)
-        height_mm      = [Math]::Round($Height, 3)
-        thickness_mm   = [Math]::Round($Thickness, 3)
-        x_mm           = [Math]::Round($XMm, 3)
-        y_mm           = [Math]::Round($YMm, 3)
-        z_mm           = [Math]::Round($ZMm, 3)
+        width_mm       = $Width
+        height_mm      = $Height
+        thickness_mm   = $Thickness
+        x_mm           = $XMm
+        y_mm           = $YMm
+        z_mm           = $ZMm
         transformation = New-Transformation -XMm $XMm -YMm $YMm -ZMm $ZMm -Orientation $Orientation
         faces          = New-PanelFaces @{}
     }
@@ -168,13 +179,24 @@ function Add-RectCutout {
         [string]$Name,
         [object[]]$Shapes
     )
+    $validatedShapes = @(
+        foreach ($s in $Shapes) {
+            @{
+                kind        = "rect"
+                u_mm        = Assert-IntegerMm -Value $s.u_mm        -Label "$Name.u_mm"
+                v_mm        = Assert-IntegerMm -Value $s.v_mm        -Label "$Name.v_mm"
+                width_u_mm  = Assert-IntegerMm -Value $s.width_u_mm  -Label "$Name.width_u_mm"
+                height_v_mm = Assert-IntegerMm -Value $s.height_v_mm -Label "$Name.height_v_mm"
+            }
+        }
+    )
     Invoke-WebApi -Method POST -Path "/api/projects/$ProjectId/cutouts" -Body @{
         panel_id          = $PanelId
         face_number       = 5
         reference_edge    = $ReferenceEdge
         preset            = "custom"
         name              = $Name
-        shapes            = @($Shapes)
+        shapes            = $validatedShapes
         apply_immediately = $ApplyCutouts
         sync_sketchup     = $false
     } | Out-Null
@@ -185,27 +207,33 @@ function Add-BoltPairDrilling {
         [string]$ProjectId,
         [string]$PanelId,
         [string]$Name,
-        [double]$U1,
-        [double]$V1,
-        [double]$U2,
-        [double]$V2,
-        [double]$DiameterMm = 8.5,
-        [double]$DepthMm = 15.0
+        [int]$U1,
+        [int]$V1,
+        [int]$U2,
+        [int]$V2,
+        [int]$DiameterMm = 9,
+        [int]$DepthMm = 15
     )
+    $iu1 = Assert-IntegerMm -Value $U1         -Label "$Name.U1"
+    $iv1 = Assert-IntegerMm -Value $V1         -Label "$Name.V1"
+    $iu2 = Assert-IntegerMm -Value $U2         -Label "$Name.U2"
+    $iv2 = Assert-IntegerMm -Value $V2         -Label "$Name.V2"
+    $id  = Assert-IntegerMm -Value $DiameterMm -Label "$Name.DiameterMm"
+    $idp = Assert-IntegerMm -Value $DepthMm    -Label "$Name.DepthMm"
     Invoke-WebApi -Method POST -Path "/api/projects/$ProjectId/drillings" -Body @{
         panel_id          = $PanelId
         face_number       = 5
         preset            = "custom"
         name              = $Name
         line              = @{
-            start_u_mm = [Math]::Round($U1, 3)
-            start_v_mm = [Math]::Round($V1, 3)
-            end_u_mm   = [Math]::Round($U2, 3)
-            end_v_mm   = [Math]::Round($V2, 3)
+            start_u_mm = $iu1
+            start_v_mm = $iv1
+            end_u_mm   = $iu2
+            end_v_mm   = $iv2
         }
         holes             = @(
-            @{ u_mm = [Math]::Round($U1, 3); v_mm = [Math]::Round($V1, 3); diameter_mm = $DiameterMm; depth_mm = $DepthMm; kind = "custom" }
-            @{ u_mm = [Math]::Round($U2, 3); v_mm = [Math]::Round($V2, 3); diameter_mm = $DiameterMm; depth_mm = $DepthMm; kind = "custom" }
+            @{ u_mm = $iu1; v_mm = $iv1; diameter_mm = $id; depth_mm = $idp; kind = "custom" }
+            @{ u_mm = $iu2; v_mm = $iv2; diameter_mm = $id; depth_mm = $idp; kind = "custom" }
         )
         apply_immediately = $ApplyDrillings
         sync_sketchup     = $false
@@ -213,14 +241,24 @@ function Add-BoltPairDrilling {
 }
 
 # Derived geometry (все 20 панелей: ноги 8×105×850, балки 3×1200×150 + 5×750×150, царги 2×1200×75 + 2×750×75)
-$t               = $ThicknessMm
-$topZ            = [Math]::Round($HeightMm - $BeamHeightMm, 3)        # 700
-$halfBeam        = [Math]::Round($BeamHeightMm / 2.0, 3)              # 75
-$stretcherTopZ   = [Math]::Round($StretcherZMm + $StretcherHeightMm, 3) # 225
-$halfStretcher   = [Math]::Round($StretcherHeightMm / 2.0, 3)         # 37.5
-$footHalf        = [Math]::Round($StretcherZMm / 2.0, 3)              # 75
-$middleSpan      = $topZ - $stretcherTopZ                             # 475
-$cellCount       = ($LongitudinalBeamCount - 1) * ($TransverseBeamCount - 1)
+# Все координаты и размеры вырезов/отверстий вычисляются строго в целых миллиметрах.
+$t                  = $ThicknessMm
+$topZ               = $HeightMm - $BeamHeightMm                       # 700
+$beamLowHalf        = [int][Math]::Floor($BeamHeightMm / 2.0)         # 75
+$beamHighHalf       = $BeamHeightMm - $beamLowHalf                    # 75
+$stretcherTopZ      = $StretcherZMm + $StretcherHeightMm              # 225
+$stretcherLowHalf   = [int][Math]::Floor($StretcherHeightMm / 2.0)    # 37
+$stretcherHighHalf  = $StretcherHeightMm - $stretcherLowHalf          # 38 (37 + 38 = 75, целые мм)
+$stretcherMidZ      = $StretcherZMm + $stretcherLowHalf               # 187
+$footHalf           = [int][Math]::Floor($StretcherZMm / 2.0)         # 75
+$middleSpan         = $topZ - $stretcherTopZ                          # 475
+$cellCount          = ($LongitudinalBeamCount - 1) * ($TransverseBeamCount - 1)
+
+# Целочисленные границы сегментов шип-паз средней стойки ноги [stretcherTopZ..topZ]
+$middleJointBounds = @()
+for ($seg = 0; $seg -le $MiddleJointSegments; $seg++) {
+    $middleJointBounds += [int][Math]::Round($stretcherTopZ + $middleSpan * $seg / $MiddleJointSegments)
+}
 
 Write-Host "Creating project '$ProjectName' in DB via $BaseUrl..."
 $project   = Invoke-WebApi -Method POST -Path "/api/projects" -Body @{ name = $ProjectName }
@@ -282,7 +320,7 @@ $changes.Add(@{
 $longBeamIds = @()
 for ($i = 0; $i -lt $LongitudinalBeamCount; $i++) {
     $id = New-ShortId -Prefix "panel"
-    $y0 = [Math]::Round($t + ($WidthMm - 3 * $t) * $i / ($LongitudinalBeamCount - 1), 3)
+    $y0 = [int][Math]::Round($t + ($WidthMm - 3 * $t) * $i / ($LongitudinalBeamCount - 1))
     $changes.Add((New-PanelChange `
         -Id $id -ProjectId $projectId -ContainerId $gridContainerId `
         -Width $LengthMm -Height $BeamHeightMm -Thickness $t `
@@ -293,7 +331,7 @@ for ($i = 0; $i -lt $LongitudinalBeamCount; $i++) {
 $transBeamIds = @()
 for ($i = 0; $i -lt $TransverseBeamCount; $i++) {
     $id = New-ShortId -Prefix "panel"
-    $x0 = [Math]::Round($t + ($LengthMm - 3 * $t) * $i / ($TransverseBeamCount - 1), 3)
+    $x0 = [int][Math]::Round($t + ($LengthMm - 3 * $t) * $i / ($TransverseBeamCount - 1))
     $changes.Add((New-PanelChange `
         -Id $id -ProjectId $projectId -ContainerId $gridContainerId `
         -Width $WidthMm -Height $BeamHeightMm -Thickness $t `
@@ -409,36 +447,28 @@ foreach ($b in $longBeamIds) {
     $isOuter  = ($b.Index -eq 0) -or ($b.Index -eq ($LongitudinalBeamCount - 1))
     $posLabel = if ($b.Index -eq 0) { "передняя" } elseif ($b.Index -eq ($LongitudinalBeamCount - 1)) { "задняя" } else { "средняя #$($b.Index)" }
 
+    $shapes = @()
     if ($isOuter) {
-        $shapes = @()
         # Левый угол: нога B [0..t] + левая поперечина [t..2t]
-        $shapes += @{ kind = "rect"; u_mm = 0; v_mm = $halfBeam; width_u_mm = (2 * $t); height_v_mm = $halfBeam }
+        $shapes += @{ kind = "rect"; u_mm = 0; v_mm = $beamLowHalf; width_u_mm = (2 * $t); height_v_mm = $beamHighHalf }
         # Внутренние поперечины
         for ($k = 1; $k -lt ($TransverseBeamCount - 1); $k++) {
-            $shapes += @{ kind = "rect"; u_mm = $transBeamIds[$k].X0; v_mm = $halfBeam; width_u_mm = $t; height_v_mm = $halfBeam }
+            $shapes += @{ kind = "rect"; u_mm = $transBeamIds[$k].X0; v_mm = $beamLowHalf; width_u_mm = $t; height_v_mm = $beamHighHalf }
         }
         # Правый угол: правая поперечина [L-2t..L-t] + нога B [L-t..L]
-        $shapes += @{ kind = "rect"; u_mm = ($LengthMm - 2 * $t); v_mm = $halfBeam; width_u_mm = (2 * $t); height_v_mm = $halfBeam }
+        $shapes += @{ kind = "rect"; u_mm = ($LengthMm - 2 * $t); v_mm = $beamLowHalf; width_u_mm = (2 * $t); height_v_mm = $beamHighHalf }
 
         Add-RectCutout -ProjectId $projectId -PanelId $b.Id -ReferenceEdge 2 `
             -Name "Продольная балка ($posLabel): пазы в полдерева и замки ног" -Shapes $shapes
     }
     else {
-        Invoke-WebApi -Method POST -Path "/api/projects/$projectId/cutouts" -Body @{
-            panel_id          = $b.Id
-            face_number       = 5
-            reference_edge    = 2
-            preset            = "grid_slots"
-            name              = "Продольная балка ($posLabel): пазы в полдерева (${TransverseBeamCount}× ${t}×${halfBeam})"
-            position_mode     = "even_row"
-            count             = $TransverseBeamCount
-            width_mm          = $t
-            depth_mm          = $halfBeam
-            offset_mm         = $t
-            end_offset_mm     = $t
-            apply_immediately = $ApplyCutouts
-            sync_sketchup     = $false
-        } | Out-Null
+        # Все поперечины по точным целочисленным координатам X0 (выступающие шипы t на торцах)
+        for ($k = 0; $k -lt $TransverseBeamCount; $k++) {
+            $shapes += @{ kind = "rect"; u_mm = $transBeamIds[$k].X0; v_mm = $beamLowHalf; width_u_mm = $t; height_v_mm = $beamHighHalf }
+        }
+
+        Add-RectCutout -ProjectId $projectId -PanelId $b.Id -ReferenceEdge 2 `
+            -Name "Продольная балка ($posLabel): пазы в полдерева (${TransverseBeamCount}× ${t}×${beamHighHalf})" -Shapes $shapes
     }
 
     if ($AddBattenNotches) {
@@ -446,11 +476,11 @@ foreach ($b in $longBeamIds) {
         for ($bay = 0; $bay -lt ($TransverseBeamCount - 1); $bay++) {
             $bayStart = $transBeamIds[$bay].X0 + $t
             $bayEnd   = $transBeamIds[$bay + 1].X0
-            $uCenter  = ($bayStart + $bayEnd) / 2.0
+            $uStart   = [int][Math]::Round(($bayStart + $bayEnd - $BattenWidthMm) / 2.0)
             $battenShapes += @{
                 kind        = "rect"
-                u_mm        = [Math]::Round($uCenter - $BattenWidthMm / 2.0, 3)
-                v_mm        = [Math]::Round($BeamHeightMm - $BattenDepthMm, 3)
+                u_mm        = $uStart
+                v_mm        = ($BeamHeightMm - $BattenDepthMm)
                 width_u_mm  = $BattenWidthMm
                 height_v_mm = $BattenDepthMm
             }
@@ -464,36 +494,28 @@ foreach ($b in $transBeamIds) {
     $isOuter  = ($b.Index -eq 0) -or ($b.Index -eq ($TransverseBeamCount - 1))
     $posLabel = if ($b.Index -eq 0) { "левая" } elseif ($b.Index -eq ($TransverseBeamCount - 1)) { "правая" } else { "средняя #$($b.Index)" }
 
+    $shapes = @()
     if ($isOuter) {
-        $shapes = @()
         # Передний угол: нога A [0..t] + передняя продольная [t..2t]
-        $shapes += @{ kind = "rect"; u_mm = 0; v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $halfBeam }
+        $shapes += @{ kind = "rect"; u_mm = 0; v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $beamLowHalf }
         # Внутренние продольные
         for ($k = 1; $k -lt ($LongitudinalBeamCount - 1); $k++) {
-            $shapes += @{ kind = "rect"; u_mm = $longBeamIds[$k].Y0; v_mm = 0; width_u_mm = $t; height_v_mm = $halfBeam }
+            $shapes += @{ kind = "rect"; u_mm = $longBeamIds[$k].Y0; v_mm = 0; width_u_mm = $t; height_v_mm = $beamLowHalf }
         }
         # Задний угол: задняя продольная [W-2t..W-t] + нога A [W-t..W]
-        $shapes += @{ kind = "rect"; u_mm = ($WidthMm - 2 * $t); v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $halfBeam }
+        $shapes += @{ kind = "rect"; u_mm = ($WidthMm - 2 * $t); v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $beamLowHalf }
 
         Add-RectCutout -ProjectId $projectId -PanelId $b.Id -ReferenceEdge 1 `
             -Name "Поперечная балка ($posLabel): пазы в полдерева и замки ног" -Shapes $shapes
     }
     else {
-        Invoke-WebApi -Method POST -Path "/api/projects/$projectId/cutouts" -Body @{
-            panel_id          = $b.Id
-            face_number       = 5
-            reference_edge    = 1
-            preset            = "grid_slots"
-            name              = "Поперечная балка ($posLabel): пазы в полдерева (${LongitudinalBeamCount}× ${t}×${halfBeam})"
-            position_mode     = "even_row"
-            count             = $LongitudinalBeamCount
-            width_mm          = $t
-            depth_mm          = $halfBeam
-            offset_mm         = $t
-            end_offset_mm     = $t
-            apply_immediately = $ApplyCutouts
-            sync_sketchup     = $false
-        } | Out-Null
+        # Все продольные балки по точным целочисленным координатам Y0 (выступающие шипы t на торцах)
+        for ($k = 0; $k -lt $LongitudinalBeamCount; $k++) {
+            $shapes += @{ kind = "rect"; u_mm = $longBeamIds[$k].Y0; v_mm = 0; width_u_mm = $t; height_v_mm = $beamLowHalf }
+        }
+
+        Add-RectCutout -ProjectId $projectId -PanelId $b.Id -ReferenceEdge 1 `
+            -Name "Поперечная балка ($posLabel): пазы в полдерева (${LongitudinalBeamCount}× ${t}×${beamLowHalf})" -Shapes $shapes
     }
 
     if ($AddBattenNotches) {
@@ -501,11 +523,11 @@ foreach ($b in $transBeamIds) {
         for ($bay = 0; $bay -lt ($LongitudinalBeamCount - 1); $bay++) {
             $bayStart = $longBeamIds[$bay].Y0 + $t
             $bayEnd   = $longBeamIds[$bay + 1].Y0
-            $uCenter  = ($bayStart + $bayEnd) / 2.0
+            $uStart   = [int][Math]::Round(($bayStart + $bayEnd - $BattenWidthMm) / 2.0)
             $battenShapes += @{
                 kind        = "rect"
-                u_mm        = [Math]::Round($uCenter - $BattenWidthMm / 2.0, 3)
-                v_mm        = [Math]::Round($BeamHeightMm - $BattenDepthMm, 3)
+                u_mm        = $uStart
+                v_mm        = ($BeamHeightMm - $BattenDepthMm)
                 width_u_mm  = $BattenWidthMm
                 height_v_mm = $BattenDepthMm
             }
@@ -525,9 +547,9 @@ foreach ($st in @(
     @{ Id = $backStretcherId;  Label = "Задняя царга" }
 )) {
     Add-RectCutout -ProjectId $projectId -PanelId $st.Id -ReferenceEdge 2 `
-        -Name "$($st.Label): угловые выпилы в полдерева (${t}×2 × ${halfStretcher})" -Shapes @(
-            @{ kind = "rect"; u_mm = 0;                    v_mm = $halfStretcher; width_u_mm = (2 * $t); height_v_mm = $halfStretcher }
-            @{ kind = "rect"; u_mm = ($LengthMm - 2 * $t); v_mm = $halfStretcher; width_u_mm = (2 * $t); height_v_mm = $halfStretcher }
+        -Name "$($st.Label): угловые выпилы в полдерева (${t}×2 × ${stretcherHighHalf})" -Shapes @(
+            @{ kind = "rect"; u_mm = 0;                    v_mm = $stretcherLowHalf; width_u_mm = (2 * $t); height_v_mm = $stretcherHighHalf }
+            @{ kind = "rect"; u_mm = ($LengthMm - 2 * $t); v_mm = $stretcherLowHalf; width_u_mm = (2 * $t); height_v_mm = $stretcherHighHalf }
         )
 }
 
@@ -536,9 +558,9 @@ foreach ($st in @(
     @{ Id = $rightStretcherId; Label = "Правая царга" }
 )) {
     Add-RectCutout -ProjectId $projectId -PanelId $st.Id -ReferenceEdge 1 `
-        -Name "$($st.Label): угловые выпилы в полдерева (${t}×2 × ${halfStretcher})" -Shapes @(
-            @{ kind = "rect"; u_mm = 0;                   v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $halfStretcher }
-            @{ kind = "rect"; u_mm = ($WidthMm - 2 * $t); v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $halfStretcher }
+        -Name "$($st.Label): угловые выпилы в полдерева (${t}×2 × ${stretcherLowHalf})" -Shapes @(
+            @{ kind = "rect"; u_mm = 0;                   v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $stretcherLowHalf }
+            @{ kind = "rect"; u_mm = ($WidthMm - 2 * $t); v_mm = 0; width_u_mm = (2 * $t); height_v_mm = $stretcherLowHalf }
         )
 }
 
@@ -558,16 +580,14 @@ function Build-LegCutoutShapes {
     )
     $shapes = @()
     $addCut = {
-        param([double]$DepthU, [double]$VStart, [double]$VEnd)
-        $v0 = [Math]::Round($VStart, 3)
-        $v1 = [Math]::Round($VEnd, 3)
-        $hv = [Math]::Round($v1 - $v0, 3)
-        $u0 = if ($NearOrigin) { 0.0 } else { [Math]::Round($LegWidthMm - $DepthU, 3) }
+        param([int]$DepthU, [int]$VStart, [int]$VEnd)
+        $hv = $VEnd - $VStart
+        $u0 = if ($NearOrigin) { 0 } else { $LegWidthMm - $DepthU }
         return @{
             kind        = "rect"
             u_mm        = $u0
-            v_mm        = $v0
-            width_u_mm  = [Math]::Round($DepthU, 3)
+            v_mm        = $VStart
+            width_u_mm  = $DepthU
             height_v_mm = $hv
         }
     }
@@ -576,31 +596,27 @@ function Build-LegCutoutShapes {
         # Планка A (вдоль X):
         # 1. Нижняя часть ноги [0..StretcherZ]: [0..footHalf] шип, [footHalf..StretcherZ] паз
         $shapes += (& $addCut $t $footHalf $StretcherZMm)
-        # 2. Зона нижней царги: [StretcherZ..mid] опора, [mid..stretcherTopZ] выпил 2*t под поперечную царгу + шип B
-        $shapes += (& $addCut (2 * $t) ($StretcherZMm + $halfStretcher) $stretcherTopZ)
+        # 2. Зона нижней царги: [StretcherZ..stretcherMidZ] опора, [stretcherMidZ..stretcherTopZ] выпил 2*t под поперечную царгу + шип B
+        $shapes += (& $addCut (2 * $t) $stretcherMidZ $stretcherTopZ)
         # 3. Средняя стойка [stretcherTopZ..topZ]: нечётные сегменты (1, 3, 5, ...) — пазы
         for ($seg = 1; $seg -lt $MiddleJointSegments; $seg += 2) {
-            $v0 = $stretcherTopZ + $middleSpan * $seg / $MiddleJointSegments
-            $v1 = $stretcherTopZ + $middleSpan * ($seg + 1) / $MiddleJointSegments
-            $shapes += (& $addCut $t $v0 $v1)
+            $shapes += (& $addCut $t $middleJointBounds[$seg] $middleJointBounds[$seg + 1])
         }
-        # 4. Зона верхней балки: [topZ..topZ+halfBeam] опора, [topZ+halfBeam..HeightMm] выпил 2*t под поперечную балку + шип B
-        $shapes += (& $addCut (2 * $t) ($topZ + $halfBeam) $HeightMm)
+        # 4. Зона верхней балки: [topZ..topZ+beamLowHalf] опора, [topZ+beamLowHalf..HeightMm] выпил 2*t под поперечную балку + шип B
+        $shapes += (& $addCut (2 * $t) ($topZ + $beamLowHalf) $HeightMm)
     }
     else {
         # Планка B (вдоль Y) — строго в противофазе к планке A:
         # 1. Нижняя часть ноги: [0..footHalf] паз, [footHalf..StretcherZ] шип
-        $shapes += (& $addCut $t 0.0 $footHalf)
-        # 2. Зона нижней царги: [StretcherZ..mid] выпил 2*t под продольную царгу + шип A, [mid..stretcherTopZ] замок сверху
-        $shapes += (& $addCut (2 * $t) $StretcherZMm ($StretcherZMm + $halfStretcher))
+        $shapes += (& $addCut $t 0 $footHalf)
+        # 2. Зона нижней царги: [StretcherZ..stretcherMidZ] выпил 2*t под продольную царгу + шип A, [stretcherMidZ..stretcherTopZ] замок сверху
+        $shapes += (& $addCut (2 * $t) $StretcherZMm $stretcherMidZ)
         # 3. Средняя стойка [stretcherTopZ..topZ]: чётные сегменты (0, 2, 4, ...) — пазы
         for ($seg = 0; $seg -lt $MiddleJointSegments; $seg += 2) {
-            $v0 = $stretcherTopZ + $middleSpan * $seg / $MiddleJointSegments
-            $v1 = $stretcherTopZ + $middleSpan * ($seg + 1) / $MiddleJointSegments
-            $shapes += (& $addCut $t $v0 $v1)
+            $shapes += (& $addCut $t $middleJointBounds[$seg] $middleJointBounds[$seg + 1])
         }
-        # 4. Зона верхней балки: [topZ..topZ+halfBeam] выпил 2*t под продольную балку + шип A, [topZ+halfBeam..HeightMm] замок сверху
-        $shapes += (& $addCut (2 * $t) $topZ ($topZ + $halfBeam))
+        # 4. Зона верхней балки: [topZ..topZ+beamLowHalf] выпил 2*t под продольную балку + шип A, [topZ+beamLowHalf..HeightMm] замок сверху
+        $shapes += (& $addCut (2 * $t) $topZ ($topZ + $beamLowHalf))
     }
 
     return $shapes
@@ -621,28 +637,29 @@ foreach ($key in @("FL", "FR", "BL", "BR")) {
 }
 
 # ---------------------------------------------------------------------------
-# 7. Сквозная присадка под болты М8 / барашки (Ø8.5 мм) на свободном крыле ноги
-#    (зона [2*t .. LegWidthMm] — полностью сплошная и на ноге, и на балке/царге)
+# 7. Сквозная присадка под болты М8 / барашки (Ø9 мм) на свободном крыле ноги
+#    (зона [2*t .. LegWidthMm] — полностью сплошная и на ноге, и на балке/царге;
+#    все координаты и диаметры — строго в целых миллиметрах)
 # ---------------------------------------------------------------------------
-Write-Host "Adding M8 (Ø8.5mm) through-bolt drillings for legs, outer beams and stretchers (DB only, sync_sketchup=false)..."
+Write-Host "Adding M8 (Ø9mm) through-bolt drillings for legs, outer beams and stretchers (DB only, sync_sketchup=false)..."
 
-$clearWingWidth    = $LegWidthMm - 2 * $t                         # 75 мм
-$wingCenterFromEnd = 2 * $t + ($clearWingWidth / 2.0)             # 67.5 мм от внешнего угла
-$worldXLeftCenter  = $wingCenterFromEnd                           # 67.5
-$worldXRightCenter = $LengthMm - $wingCenterFromEnd               # 1132.5
-$worldYFrontCenter = $wingCenterFromEnd                           # 67.5
-$worldYBackCenter  = $WidthMm - $wingCenterFromEnd                # 682.5
+$clearWingWidth    = $LegWidthMm - 2 * $t                                                     # 75 мм
+$wingCenterFromEnd = [int](2 * $t + [Math]::Round($clearWingWidth / 2.0, [MidpointRounding]::AwayFromZero)) # 68 мм от внешнего угла
+$worldXLeftCenter  = $wingCenterFromEnd                                                       # 68
+$worldXRightCenter = $LengthMm - $wingCenterFromEnd                                           # 1132
+$worldYFrontCenter = $wingCenterFromEnd                                                       # 68
+$worldYBackCenter  = $WidthMm - $wingCenterFromEnd                                            # 682
 
-# Верхний узел: 2 болта вертикально по оси крыла ноги
-$topBoltV1 = [Math]::Round($BeamHeightMm * 0.25, 3)               # 37.5
-$topBoltV2 = [Math]::Round($BeamHeightMm * 0.75, 3)               # 112.5
-$topBoltZ1 = $topZ + $topBoltV1                                   # 737.5
-$topBoltZ2 = $topZ + $topBoltV2                                   # 812.5
+# Верхний узел: 2 болта вертикально по оси крыла ноги (симметрично по целым мм)
+$topBoltV1 = [int][Math]::Round($BeamHeightMm * 0.25, [MidpointRounding]::AwayFromZero)       # 38
+$topBoltV2 = $BeamHeightMm - $topBoltV1                                                       # 112
+$topBoltZ1 = $topZ + $topBoltV1                                                               # 738
+$topBoltZ2 = $topZ + $topBoltV2                                                               # 812
 
-# Нижний узел (царги): 2 болта горизонтально по середине высоты царги
-$lowBoltHalfSpan = [Math]::Min(16.0, [Math]::Round($clearWingWidth * 0.21, 3)) # ±16 мм
-$lowBoltV        = $halfStretcher                                 # 37.5
-$lowBoltZ        = $StretcherZMm + $lowBoltV                      # 187.5
+# Нижний узел (царги): 2 болта горизонтально (шаг 32 мм: ±16 мм, целые мм)
+$lowBoltHalfSpan = [int][Math]::Min(16, [Math]::Floor(($clearWingWidth - 20) / 2.0))          # ±16 мм
+$lowBoltV        = [int][Math]::Round($StretcherHeightMm / 2.0, [MidpointRounding]::AwayFromZero) # 38
+$lowBoltZ        = $StretcherZMm + $lowBoltV                                                  # 188
 
 # 7.1 Крайние продольные балки (передняя и задняя)
 $frontBeamId = $longBeamIds[0].Id

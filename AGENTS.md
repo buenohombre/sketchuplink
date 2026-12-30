@@ -47,3 +47,21 @@ When launching everything at once: use `scripts/start-all.ps1 -KeepAlive` (or ch
   - Keep `.page` and `.message-dock` full-width (`width: 100%`) without a narrow `max-width` cap so widening the `Panel Containers` window stretches the layout and panel table.
   - In `.panel-table`, keep compact columns (`#`, dimensions, rotation, drilling, cutouts, visibility) shrink-to-fit (`width: 1%; white-space: nowrap;`) so extra horizontal space goes to the middle `Кромка` column, and keep `.edge-buttons` on a single line (`flex-wrap: nowrap`).
   - Guard SSE selection handlers (`applySketchupSelection`) from overwriting `selectedObjectId` with stale events while a newer `selectInSketchup` request is in flight.
+
+## Furniture Creation Scripts Guardrails
+
+When writing or updating scripts that generate furniture projects (e.g., under `scripts/create-*.ps1`):
+
+- **Whole millimeters (integers) for all holes (присадка / drillings) and cutouts (вырезы):**
+  - Every drilling coordinate and parameter (`u_mm`, `v_mm`, marking line `start_u_mm`, `start_v_mm`, `end_u_mm`, `end_v_mm`, `edge_offset_mm`, `start_offset_mm`, `end_offset_mm`, `step_mm`, `thickness_offset_mm`, `diameter_mm`, `depth_mm`) **must be a whole integer in millimeters** — never fractional values (such as `37.5`, `67.5`, `51.75`, `303.75`, `8.5`).
+  - Every cutout coordinate, dimension, and radius (`u_mm`, `v_mm`, `width_u_mm`, `height_v_mm`, `radius_mm`, `corner_radius_mm`, `width_mm`, `depth_mm`, `offset_mm`, `end_offset_mm`, `edge_offset_mm`, `step_mm`) **must be a whole integer in millimeters**.
+  - Panel dimensions and placement coordinates (`width_mm`, `height_mm`, `thickness_mm`, `x_mm`, `y_mm`, `z_mm`) must also be whole integer millimeters so mating cutouts and drillings align on integer coordinates. (Standard fractional edge-banding thicknesses such as `edge_mm = 0.4` are the only allowed exception.)
+- **Avoid fractional division and preset rounding pitfalls:**
+  - Never leave raw floating-point divisions or ratios (e.g., `height / 2` on odd dimensions like `75 / 2 = 37.5`, `span * 0.25`, `span * 0.21`, or `thickness_mm / 2` on odd sheet thicknesses like `15 mm`) in hole/cutout parameters. Use explicit integer splits (e.g., `37` + `38` for `75 mm`), explicit integer `thickness_offset_mm` on odd-thickness edge drillings, or even dimensions where exact symmetry is required.
+  - **Beware of `even_row` / uniform-distribution server presets** (`grid_slots`, `edge_notch`, `inner_rect`, `inner_circle`, `symmetric_ends` with `count > 2`): the C# server computes `first + (last - first) * i / (n - 1)` in floating point (`Math.Round(..., 3)`). Only use `even_row` when `(last - first)` is evenly divisible by `(n - 1)`; otherwise compute explicit integer coordinates in the script (sharing the exact same integer positions with mating panels) and pass explicit `shapes` / `holes` with `preset = "custom"`.
+  - **Compute shared/mirrored integer coordinates once:** for mating panels (e.g., leg ↔ beam/stretcher, box-joint tenons ↔ mortises), compute each integer offset or boundary array once and derive mirrored coordinates via subtraction (`$LengthMm - $offset`), never rounding independently on each part, so mating holes and slots align with `0 mm` error.
+- **Enforce integers in script code:**
+  - Type dimension and coordinate parameters as `[int]` and validate inside helper functions (e.g., `Assert-IntegerMm`) that every panel, cutout, and drilling coordinate/size is an exact integer before calling the API.
+- **Prefer DB-first batch creation with UTF-8 JSON:**
+  - Create the project (`POST /api/projects`), upsert all containers and panels in one batch (`POST /api/sketchup/changes`, checking `skipped.Count -eq 0`), then add cutouts and drillings with `sync_sketchup = $false`, and support an optional `-LoadToSketchup` switch (`POST /api/projects/{id}/load`).
+  - In Windows PowerShell 5.1, always encode JSON request bodies with `[System.Text.Encoding]::UTF8.GetBytes($json)` so Cyrillic names are preserved.

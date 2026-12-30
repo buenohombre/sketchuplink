@@ -6,13 +6,13 @@ module SketchupLink
     # panel's SketchUp geometry (marking lines and, for applied drillings, real 3D holes).
     class SyncPanelDrillings < Base
       def execute(request)
-        require_keys(request, %w[command drillings panel_id session_token])
+        require_keys(request, %i[command drillings panel_id session_token])
         authenticate(request)
 
-        panel_id = request['panel_id']
+        panel_id = request[:panel_id]
         validate_id!(panel_id, 'panel_id')
 
-        raw_drillings = request['drillings']
+        raw_drillings = request[:drillings]
         raise ArgumentError, 'drillings must be a JSON array.' unless raw_drillings.is_a?(Array)
 
         drillings = raw_drillings.map do |item|

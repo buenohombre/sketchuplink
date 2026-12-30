@@ -6,7 +6,7 @@ module SketchupLink
     # container or a panel inside one) with all its content.
     class GetSelectedPanelContainer < Base
       def execute(request)
-        require_keys(request, %w[command session_token])
+        require_keys(request, %i[command session_token])
         authenticate(request)
 
         model = Sketchup.active_model

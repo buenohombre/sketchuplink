@@ -7,19 +7,19 @@ module SketchupLink
       def execute(request)
         require_keys_with_optional(
           request,
-          %w[command height_mm session_token thickness_mm width_mm],
-          %w[x_mm y_mm z_mm container_id]
+          %i[command height_mm session_token thickness_mm width_mm],
+          %i[x_mm y_mm z_mm container_id]
         )
         authenticate(request)
 
         panel = create_panel(
-          width_mm: request['width_mm'],
-          height_mm: request['height_mm'],
-          thickness_mm: request['thickness_mm'],
-          x_mm: request.fetch('x_mm', 0),
-          y_mm: request.fetch('y_mm', 0),
-          z_mm: request.fetch('z_mm', 0),
-          container_id: request['container_id']
+          width_mm: request[:width_mm],
+          height_mm: request[:height_mm],
+          thickness_mm: request[:thickness_mm],
+          x_mm: request.fetch(:x_mm, 0),
+          y_mm: request.fetch(:y_mm, 0),
+          z_mm: request.fetch(:z_mm, 0),
+          container_id: request[:container_id]
         )
         response('add_panel', object: panel.to_h)
       end

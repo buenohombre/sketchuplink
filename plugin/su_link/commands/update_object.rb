@@ -6,12 +6,11 @@ module SketchupLink
     # or a PanelContainer (name, color).
     class UpdateObject < Base
       def execute(request)
-        require_keys(request, %w[command id properties session_token])
+        require_keys(request, %i[command id properties session_token])
         authenticate(request)
-        properties = request['properties']
+        properties = request[:properties]
         raise ArgumentError, 'properties must be a JSON object.' unless properties.is_a?(Hash)
 
-        properties = HashUtils.symbolize_keys(properties)
         properties.each do |name, value|
           if Panel::SIZE_PROPERTIES.include?(name)
             validate_positive_number!(value, name)
@@ -22,7 +21,7 @@ module SketchupLink
           end
         end
 
-        object = SketchupLink.object_registry.update(request['id'], properties)
+        object = SketchupLink.object_registry.update(request[:id], properties)
         response('update_object', object: object.to_h)
       end
 
@@ -33,11 +32,10 @@ module SketchupLink
           raise ArgumentError, 'faces must be a JSON array of face objects.'
         end
 
-        entries = faces.is_a?(Array) ? faces : faces.map { |k, v| { number: k.to_i, edge_mm: v } }
+        entries = faces.is_a?(Array) ? faces : faces.map { |k, v| { number: k.to_s.to_i, edge_mm: v } }
         entries.each do |entry|
           raise ArgumentError, 'Each face entry must be a JSON object.' unless entry.is_a?(Hash)
 
-          entry = HashUtils.symbolize_keys(entry)
           number = entry[:number]
           PanelFace.definition(number)
           edge_mm = entry[:edge_mm]

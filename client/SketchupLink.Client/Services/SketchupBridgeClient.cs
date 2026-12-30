@@ -152,11 +152,11 @@ public sealed class SketchupBridgeClient : ISketchupBridgeClient
             cancellationToken);
 
     public Task<ExportLayoutDrawingBridgeResult> ExportLayoutDrawingAsync(
-        LayoutDrawingSpec spec,
+        Layout.LayoutRenderDocument document,
         string? outputPath,
         CancellationToken cancellationToken) =>
         WithSessionAsync(
-            session => new ExportLayoutDrawingCommand(spec, outputPath).ExecuteAsync(session, cancellationToken),
+            session => new ExportLayoutDrawingCommand(document, outputPath).ExecuteAsync(session, cancellationToken),
             cancellationToken);
 
     private static async Task<T> WithSessionAsync<T>(

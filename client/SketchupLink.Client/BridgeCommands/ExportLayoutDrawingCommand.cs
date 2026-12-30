@@ -1,21 +1,21 @@
 using System.Text.Json.Serialization;
-using SketchupLink.Client.Services;
+using SketchupLink.Client.Services.Layout;
 
 namespace SketchupLink.Client.Commands;
 
 /// <summary>
-/// Asks SketchUp's embedded LayOut Ruby API to generate a native .layout technical drawing
-/// document from a deduplicated furniture drawing specification.
+/// Asks SketchUp's thin LayOut Ruby renderer to materialize a declarative
+/// <see cref="LayoutRenderDocument"/> (composed in C#) into a native .layout file.
 /// </summary>
-public sealed class ExportLayoutDrawingCommand(LayoutDrawingSpec spec, string? outputPath = null)
+public sealed class ExportLayoutDrawingCommand(LayoutRenderDocument document, string? outputPath = null)
 {
     public async Task<ExportLayoutDrawingBridgeResult> ExecuteAsync(
         SketchUpSession session,
         CancellationToken cancellationToken = default)
     {
         var request = outputPath is null
-            ? (object)new ExportRequest("export_layout_drawing", spec)
-            : new ExportRequestWithPath("export_layout_drawing", spec, outputPath);
+            ? (object)new ExportRequest("export_layout_drawing", document)
+            : new ExportRequestWithPath("export_layout_drawing", document, outputPath);
 
         var response = await session.SendRequestAsync<ExportLayoutDrawingResponse>(
             request,
@@ -36,11 +36,11 @@ public sealed class ExportLayoutDrawingCommand(LayoutDrawingSpec spec, string? o
 
     private sealed record ExportRequest(
         [property: JsonPropertyName("command")] string Command,
-        [property: JsonPropertyName("spec")] LayoutDrawingSpec Spec);
+        [property: JsonPropertyName("document")] LayoutRenderDocument Document);
 
     private sealed record ExportRequestWithPath(
         [property: JsonPropertyName("command")] string Command,
-        [property: JsonPropertyName("spec")] LayoutDrawingSpec Spec,
+        [property: JsonPropertyName("document")] LayoutRenderDocument Document,
         [property: JsonPropertyName("output_path")] string OutputPath);
 }
 

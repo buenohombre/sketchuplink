@@ -17,6 +17,7 @@ require_relative 'su_link/objects/panel_container'
 require_relative 'su_link/object_registry'
 require_relative 'su_link/sync_queue'
 require_relative 'su_link/selection_notifier'
+require_relative 'su_link/face_highlight_overlay'
 require_relative 'su_link/project_sync'
 require_relative 'su_link/observers'
 require_relative 'su_link/commands/open_session'
@@ -105,6 +106,7 @@ module SketchupLink
       model.remove_observer(@model_observer)
       model.add_observer(@model_observer)
       observe_selection(model)
+      FaceHighlightOverlay.attach(model)
       @objects.reload_from_model(model)
       SelectionNotifier.schedule
     rescue StandardError => error
@@ -233,7 +235,7 @@ module SketchupLink
         if line.nil? || !line.end_with?("\n") || line.bytesize > MAX_REQUEST_BYTES
           { ok: false, error: "Request must be one newline-terminated JSON line under #{MAX_REQUEST_BYTES} bytes." }
         else
-          request = JSON.parse(line)
+          request = JSON.parse(line, symbolize_names: true)
           if request.is_a?(Hash)
             reply_queue = Queue.new
             @request_queue << [request, reply_queue]
@@ -281,8 +283,8 @@ module SketchupLink
     end
 
     def execute_request(request)
-      handler_class = COMMAND_HANDLERS[request['command']]
-      raise ArgumentError, "Unsupported command: #{request['command']}" unless handler_class
+      handler_class = COMMAND_HANDLERS[request[:command]]
+      raise ArgumentError, "Unsupported command: #{request[:command]}" unless handler_class
 
       handler_class.new.execute(request)
     end

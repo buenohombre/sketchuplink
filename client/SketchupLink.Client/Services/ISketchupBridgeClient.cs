@@ -101,9 +101,9 @@ public interface ISketchupBridgeClient
     /// <summary>Hides or shows a PanelContainer or a panel in SketchUp. Returns the resulting visibility.</summary>
     Task<bool> SetObjectVisibilityAsync(string id, bool? visible, CancellationToken cancellationToken);
 
-    /// <summary>Generates a native .layout technical drawing via SketchUp's LayOut Ruby API.</summary>
+    /// <summary>Renders a declarative C#-composed drawing document into a native .layout file via SketchUp's LayOut Ruby API.</summary>
     Task<Commands.ExportLayoutDrawingBridgeResult> ExportLayoutDrawingAsync(
-        LayoutDrawingSpec spec,
+        Layout.LayoutRenderDocument document,
         string? outputPath,
         CancellationToken cancellationToken);
 }

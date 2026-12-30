@@ -6,18 +6,18 @@ module SketchupLink
     # When 'visible' is omitted or nil, toggles the current visibility.
     class SetObjectVisibility < Base
       def execute(request)
-        require_keys_with_optional(request, %w[command id session_token], %w[visible])
+        require_keys_with_optional(request, %i[command id session_token], %i[visible])
         authenticate(request)
 
         model = Sketchup.active_model
-        object = SketchupLink.object_registry.find(request['id'])
+        object = SketchupLink.object_registry.find(request[:id])
         group = object&.entity(model)
         unless group
-          raise ArgumentError, "Object #{request['id']} is not in the SketchUp model. Load the project first."
+          raise ArgumentError, "Object #{request[:id]} is not in the SketchUp model. Load the project first."
         end
 
-        target = if request.key?('visible') && !request['visible'].nil?
-          value = request['visible']
+        target = if request.key?(:visible) && !request[:visible].nil?
+          value = request[:visible]
           raise ArgumentError, 'visible must be a boolean.' unless value == true || value == false
 
           value

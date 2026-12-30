@@ -15,13 +15,12 @@ module SketchupLink
       MAX_DEPTH = 32
 
       def execute(request)
-        require_keys(request, %w[command project session_token])
+        require_keys(request, %i[command project session_token])
         authenticate(request)
 
-        project = request['project']
+        project = request[:project]
         raise ArgumentError, 'project must be a JSON object.' unless project.is_a?(Hash)
 
-        project = HashUtils.deep_symbolize_keys(project)
         validate_id!(project[:id], 'project id')
 
         containers = project[:panel_containers]
