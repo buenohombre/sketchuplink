@@ -320,6 +320,8 @@ public static class CuttingPlanBuilder
 
         var primaryModes = new[] { PrimaryCutMode.Horizontal, PrimaryCutMode.Vertical };
         var stripOrientModes = new[] { StripOpenRule.ShortSideAsStripHeight, StripOpenRule.LongSideAsStripHeight };
+        var columnOpenModes = new[] { ColumnOpenRule.MatchStripHeight, ColumnOpenRule.PreferWideStack };
+        var expandModes = new[] { false, true };
 
         List<StripSheet>? best = null;
         CandidateScore bestScore = default;
@@ -331,12 +333,27 @@ public static class CuttingPlanBuilder
             {
                 foreach (var openRule in stripOrientModes)
                 {
-                    var sheets = PackStripGuillotine(ordered, usableL, usableW, options.KerfMm, options.AllowRotation, primary, openRule);
-                    var score = ScoreCandidate(sheets, usableL, usableW, options.KerfMm);
-                    if (best is null || score.IsBetterThan(bestScore))
+                    foreach (var columnRule in columnOpenModes)
                     {
-                        best = sheets;
-                        bestScore = score;
+                        foreach (var allowLastStripExpansion in expandModes)
+                        {
+                            var sheets = PackStripGuillotine(
+                                ordered,
+                                usableL,
+                                usableW,
+                                options.KerfMm,
+                                options.AllowRotation,
+                                primary,
+                                openRule,
+                                columnRule,
+                                allowLastStripExpansion);
+                            var score = ScoreCandidate(sheets, usableL, usableW, options.KerfMm);
+                            if (best is null || score.IsBetterThan(bestScore))
+                            {
+                                best = sheets;
+                                bestScore = score;
+                            }
+                        }
                     }
                 }
             }
@@ -352,7 +369,9 @@ public static class CuttingPlanBuilder
         double kerf,
         bool allowRotation,
         PrimaryCutMode primaryMode,
-        StripOpenRule openRule)
+        StripOpenRule openRule,
+        ColumnOpenRule columnRule,
+        bool allowLastStripExpansion)
     {
         // Work in normalized strip coordinates:
         //   StripSpan  = length along the strip (usableL for Horizontal, usableW for Vertical)
@@ -369,7 +388,7 @@ public static class CuttingPlanBuilder
             // 1. Best-fit search across existing sheets, strips, and columns (prefer filling earliest sheets).
             foreach (var sheet in sheets)
             {
-                if (TryPlaceInExistingSheet(sheet, item, stripSpan, kerf, allowRotation))
+                if (TryPlaceInExistingSheet(sheet, item, stripSpan, kerf, allowRotation, columnRule))
                 {
                     placed = true;
                     break;
@@ -390,7 +409,23 @@ public static class CuttingPlanBuilder
 
             if (placed) continue;
 
-            // 3. Open a fresh sheet and place the item in its first strip.
+            // 3. Before opening a new sheet, try expanding the last strip on an existing sheet
+            //    into its remaining free cross margin so a column can stack one more part (pure 3-stage guillotine).
+            if (allowLastStripExpansion)
+            {
+                foreach (var sheet in sheets)
+                {
+                    if (TryExpandLastStripColumn(sheet, item, kerf, allowRotation))
+                    {
+                        placed = true;
+                        break;
+                    }
+                }
+
+                if (placed) continue;
+            }
+
+            // 4. Open a fresh sheet and place the item in its first strip.
             var newSheet = new StripSheet(primaryMode, stripSpan, sheetCross);
             if (!TryOpenNewStrip(newSheet, item, stripSpan, sheetCross, kerf, allowRotation, openRule))
             {
@@ -411,7 +446,8 @@ public static class CuttingPlanBuilder
         CutItem item,
         double stripSpan,
         double kerf,
-        bool allowRotation)
+        bool allowRotation,
+        ColumnOpenRule columnRule)
     {
         // First try stacking inside an existing column (Stage 3) with best width fit.
         StripColumn? bestCol = null;
@@ -468,8 +504,11 @@ public static class CuttingPlanBuilder
                 {
                     var crossSlack = strip.CrossSize - choice.CrossSize;
                     var spanSlack = availSpan - choice.SpanSize;
-                    // Strongly prefer matching the strip height tightly.
-                    var wasteScore = crossSlack * 1000.0 + spanSlack * 0.1;
+                    // Exact strip-height matches always win; otherwise either match the strip height tightly
+                    // or open a wide low column so subsequent narrow parts can stack vertically in Stage 3.
+                    var wasteScore = columnRule == ColumnOpenRule.MatchStripHeight || crossSlack <= Eps
+                        ? crossSlack * 1000.0 + spanSlack * 0.1
+                        : 1_000_000.0 + choice.CrossSize * 1000.0 - choice.SpanSize * 0.1;
                     if (wasteScore < bestStripWaste)
                     {
                         bestStripWaste = wasteScore;
@@ -526,6 +565,56 @@ public static class CuttingPlanBuilder
 
         sheet.Strips.Add(strip);
         sheet.UsedCross = Round2(stripOffsetCross + chosen.CrossSize);
+        return true;
+    }
+
+    private static bool TryExpandLastStripColumn(
+        StripSheet sheet,
+        CutItem item,
+        double kerf,
+        bool allowRotation)
+    {
+        if (sheet.Strips.Count == 0) return false;
+
+        var strip = sheet.Strips[^1];
+        var maxCross = sheet.SheetCross - strip.OffsetCross;
+        if (maxCross <= strip.CrossSize + Eps) return false;
+
+        StripColumn? bestCol = null;
+        OrientationChoice bestChoice = default;
+        var bestScore = double.PositiveInfinity;
+
+        foreach (var col in strip.Columns)
+        {
+            var localCross = col.Items.Count > 0 ? col.UsedCross + kerf : 0.0;
+            foreach (var choice in EnumerateOrientations(item, allowRotation, sheet.PrimaryMode))
+            {
+                var newColCross = localCross + choice.CrossSize;
+                if (choice.SpanSize <= col.SpanSize + Eps && newColCross <= maxCross + Eps)
+                {
+                    var growth = Math.Max(0.0, newColCross - strip.CrossSize);
+                    var widthDiff = col.SpanSize - choice.SpanSize;
+                    var score = growth * 1000.0 + widthDiff * 10.0;
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestCol = col;
+                        bestChoice = choice;
+                    }
+                }
+            }
+        }
+
+        if (bestCol is null) return false;
+
+        var placeCross = bestCol.Items.Count > 0 ? bestCol.UsedCross + kerf : 0.0;
+        bestCol.Items.Add(new PlacedStripItem(item, 0.0, placeCross, bestChoice.SpanSize, bestChoice.CrossSize, bestChoice.Rotated));
+        bestCol.UsedCross = Round2(placeCross + bestChoice.CrossSize);
+        if (bestCol.UsedCross > strip.CrossSize)
+        {
+            strip.CrossSize = bestCol.UsedCross;
+            sheet.UsedCross = Round2(strip.OffsetCross + strip.CrossSize);
+        }
         return true;
     }
 
@@ -866,6 +955,12 @@ public static class CuttingPlanBuilder
         LongSideAsStripHeight
     }
 
+    private enum ColumnOpenRule
+    {
+        MatchStripHeight,
+        PreferWideStack
+    }
+
     private readonly record struct OrientationChoice(double SpanSize, double CrossSize, bool Rotated);
 
     private readonly record struct CandidateScore(int SheetCount, double LastSheetMainOffcutArea, double TotalCutLengthMm)
@@ -895,7 +990,7 @@ public static class CuttingPlanBuilder
     private sealed class Strip(double offsetCross, double crossSize)
     {
         public double OffsetCross { get; } = offsetCross;
-        public double CrossSize { get; } = crossSize;
+        public double CrossSize { get; set; } = crossSize;
         public double UsedSpan { get; set; }
         public List<StripColumn> Columns { get; } = [];
     }
