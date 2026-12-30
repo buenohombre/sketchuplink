@@ -11,6 +11,7 @@ module SketchupLink
         properties = request['properties']
         raise ArgumentError, 'properties must be a JSON object.' unless properties.is_a?(Hash)
 
+        properties = HashUtils.symbolize_keys(properties)
         properties.each do |name, value|
           if Panel::SIZE_PROPERTIES.include?(name)
             validate_positive_number!(value, name)
@@ -32,13 +33,14 @@ module SketchupLink
           raise ArgumentError, 'faces must be a JSON array of face objects.'
         end
 
-        entries = faces.is_a?(Array) ? faces : faces.map { |k, v| { 'number' => k.to_i, 'edge_mm' => v } }
+        entries = faces.is_a?(Array) ? faces : faces.map { |k, v| { number: k.to_i, edge_mm: v } }
         entries.each do |entry|
           raise ArgumentError, 'Each face entry must be a JSON object.' unless entry.is_a?(Hash)
 
-          number = entry['number']
+          entry = HashUtils.symbolize_keys(entry)
+          number = entry[:number]
           PanelFace.definition(number)
-          edge_mm = entry['edge_mm']
+          edge_mm = entry[:edge_mm]
           validate_positive_number!(edge_mm, "faces[#{number}].edge_mm") unless edge_mm.nil?
         end
       end

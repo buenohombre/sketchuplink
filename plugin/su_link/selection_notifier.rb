@@ -41,37 +41,30 @@ module SketchupLink
 
       private
 
+      FACE_ID_PATTERN = /\A(.+):face:([1-6])\z/.freeze
+      HOLE_ID_PATTERN = /\A(.+):hole:(\d+)\z/.freeze
+      SHAPE_ID_PATTERN = /\A(.+):shape:(\d+)\z/.freeze
+
       def payload_for(model)
-        selected = selected_object(model)
-        if selected.is_a?(Hash) && selected[:face_id]
-          owner = selected[:panel]
-          { object_id: selected[:face_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
-        elsif selected.is_a?(Hash) && selected[:hole_id]
-          drilling = selected[:drilling]
-          owner = drilling&.panel
-          { object_id: selected[:hole_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
-        elsif selected.is_a?(Hash) && selected[:shape_id]
-          cutout = selected[:cutout]
-          owner = cutout&.panel
-          { object_id: selected[:shape_id], project_id: owner ? ProjectSync.project_of(owner, model) : nil }
-        elsif selected.is_a?(Drilling)
-          owner = selected.panel
-          { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
-        elsif selected.is_a?(Cutout)
-          owner = selected.panel
-          { object_id: selected.id, project_id: owner ? ProjectSync.project_of(owner, model) : nil }
-        elsif selected
-          { object_id: selected.id, project_id: ProjectSync.project_of(selected, model) }
-        else
-          { object_id: nil, project_id: nil }
-        end
+        resolved = selected_entry(model)
+        return { object_id: nil, project_id: nil } unless resolved
+
+        {
+          object_id: resolved[:id],
+          project_id: resolved[:owner] ? ProjectSync.project_of(resolved[:owner], model) : nil
+        }
       end
 
-      def selected_object(model)
+      # Resolves the selected SketchUp entity purely by its SketchupLink ID attribute
+      # (or, when the entity itself has no ID, by the nearest parent group in active_path).
+      def selected_entry(model)
         selection = model.selection
         return nil if selection.nil? || selection.empty?
 
         registry = SketchupLink.object_registry
+
+        # 1. Directly selected group with an explicit ID (PanelContainer, Panel, Drilling,
+        #    Hole, Cutout, or Cutout Shape).
         selection.each do |entity|
           next unless entity.is_a?(Sketchup::Group) && entity.valid?
 
@@ -79,58 +72,80 @@ module SketchupLink
           return resolved if resolved
         end
 
+        # 2. Directly selected non-group entities carrying an explicit ID (e.g. Panel faces
+        #    tagged with "<panel_id>:face:<1..6>"). If all tagged entities share one ID,
+        #    report it; otherwise fall back to the enclosing parent group.
+        tagged_entries = selection.each_with_object([]) do |entity, result|
+          next if entity.is_a?(Sketchup::Group)
+
+          resolved = resolve_entity(entity, registry)
+          result << resolved if resolved
+        end
+        unique_entries = tagged_entries.uniq { |entry| entry[:id] }
+        return unique_entries.first if unique_entries.length == 1
+
+        # 3. Parent fallback: nearest ancestor group in active_path that carries an ID.
         active_path = model.respond_to?(:active_path) ? model.active_path : nil
         if active_path
-          active_owner = nil
           active_path.reverse_each do |entity|
             next unless entity.is_a?(Sketchup::Group) && entity.valid?
 
             resolved = resolve_entity(entity, registry)
-            if resolved
-              active_owner = resolved
-              break
-            end
+            return resolved if resolved
           end
-
-          if active_owner.is_a?(Panel)
-            su_faces = selection.grep(Sketchup::Face).select(&:valid?)
-            unless su_faces.empty?
-              face_numbers = su_faces.map { |f| active_owner.face_number_for_entity(f) }.compact.uniq
-              if face_numbers.length == 1
-                return { face_id: "#{active_owner.id}:face:#{face_numbers.first}", panel: active_owner }
-              end
-            end
-          end
-
-          return active_owner if active_owner
         end
 
         nil
       end
 
       def resolve_entity(entity, registry)
-        hole_id = entity.get_attribute(DICT_NAME, 'hole_id')
-        drilling_id = entity.get_attribute(DICT_NAME, 'drilling_id')
-        if hole_id && drilling_id
-          drilling = registry.find_drilling(drilling_id)
-          return { hole_id: hole_id, drilling: drilling } if drilling
-        elsif drilling_id
-          drilling = registry.find_drilling(drilling_id)
-          return drilling if drilling
-        end
-
-        shape_id = entity.get_attribute(DICT_NAME, 'shape_id')
-        cutout_id = entity.get_attribute(DICT_NAME, 'cutout_id')
-        if shape_id && cutout_id
-          cutout = registry.find_cutout(cutout_id)
-          return { shape_id: shape_id, cutout: cutout } if cutout
-        elsif cutout_id
-          cutout = registry.find_cutout(cutout_id)
-          return cutout if cutout
-        end
+        return nil unless entity && entity.valid?
+        return nil if entity.get_attribute(DICT_NAME, 'axes_helper') == true
 
         id = entity.get_attribute(DICT_NAME, 'id')
-        registry.find(id) if id
+        return resolve_id(id, registry) if id
+
+        legacy_id = entity.get_attribute(DICT_NAME, 'hole_id') ||
+                    entity.get_attribute(DICT_NAME, 'shape_id') ||
+                    entity.get_attribute(DICT_NAME, 'drilling_id') ||
+                    entity.get_attribute(DICT_NAME, 'cutout_id')
+        resolve_id(legacy_id, registry) if legacy_id
+      end
+
+      def resolve_id(id, registry)
+        return nil unless id.is_a?(String) && !id.empty?
+
+        if (face_match = FACE_ID_PATTERN.match(id))
+          panel = registry.find(face_match[1])
+          return { id: id, owner: panel } if panel.is_a?(Panel)
+          return nil
+        end
+
+        if (hole_match = HOLE_ID_PATTERN.match(id))
+          drilling = registry.find_drilling(hole_match[1])
+          return { id: id, owner: drilling.panel } if drilling&.panel
+          return nil
+        end
+
+        if (shape_match = SHAPE_ID_PATTERN.match(id))
+          cutout = registry.find_cutout(shape_match[1])
+          return { id: id, owner: cutout.panel } if cutout&.panel
+          return nil
+        end
+
+        if (object = registry.find(id))
+          return { id: object.id, owner: object }
+        end
+
+        if (drilling = registry.find_drilling(id))
+          return { id: drilling.id, owner: drilling.panel } if drilling.panel
+        end
+
+        if (cutout = registry.find_cutout(id))
+          return { id: cutout.id, owner: cutout.panel } if cutout.panel
+        end
+
+        nil
       end
 
       # ---- worker thread -------------------------------------------------------------

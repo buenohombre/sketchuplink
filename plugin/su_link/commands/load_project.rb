@@ -21,9 +21,10 @@ module SketchupLink
         project = request['project']
         raise ArgumentError, 'project must be a JSON object.' unless project.is_a?(Hash)
 
-        validate_id!(project['id'], 'project id')
+        project = HashUtils.deep_symbolize_keys(project)
+        validate_id!(project[:id], 'project id')
 
-        containers = project['panel_containers']
+        containers = project[:panel_containers]
         raise ArgumentError, 'project.panel_containers must be a JSON array.' unless containers.is_a?(Array)
 
         ids = []
@@ -33,7 +34,7 @@ module SketchupLink
         duplicates = ids.group_by(&:itself).select { |_id, items| items.length > 1 }.keys
         raise ArgumentError, "Duplicate IDs in the project: #{duplicates.first(5).join(', ')}." unless duplicates.empty?
 
-        raw_drillings = project['drillings'] || []
+        raw_drillings = project[:drillings] || []
         raise ArgumentError, 'project.drillings must be a JSON array.' unless raw_drillings.is_a?(Array)
 
         drillings_by_panel = Hash.new { |hash, key| hash[key] = [] }
@@ -43,7 +44,7 @@ module SketchupLink
           drillings_by_panel[drilling.panel_id] << drilling
         end
 
-        raw_cutouts = project['cutouts'] || []
+        raw_cutouts = project[:cutouts] || []
         raise ArgumentError, 'project.cutouts must be a JSON array.' unless raw_cutouts.is_a?(Array)
 
         cutouts_by_panel = Hash.new { |hash, key| hash[key] = [] }
@@ -61,14 +62,14 @@ module SketchupLink
         entities_to_replace = ids.map { |id| registry.find(id)&.entity(model) }.compact
         EditContext.exit_if_inside(model, entities_to_replace)
 
-        model.start_operation("Load project #{project['name']}", true)
+        model.start_operation("Load project #{project[:name]}", true)
         begin
-          ProjectSync.activate(model, project['id'], project['name'])
+          ProjectSync.activate(model, project[:id], project[:name])
           ids.each do |id|
             registry.delete(id, notify: false, start_operation: false) if registry.find(id)
           end
           containers.each do |data|
-            created << create_container(model, registry, data, nil, project['id'], drillings_by_panel, cutouts_by_panel)
+            created << create_container(model, registry, data, nil, project[:id], drillings_by_panel, cutouts_by_panel)
           end
           model.commit_operation
         rescue StandardError
@@ -79,7 +80,7 @@ module SketchupLink
 
         response(
           'load_project',
-          project_id: project['id'],
+          project_id: project[:id],
           objects: created.map { |container| ProjectSync.container_snapshot(container, model) }
         )
       end
@@ -88,27 +89,27 @@ module SketchupLink
 
       def create_container(model, registry, data, parent, project_id, drillings_by_panel, cutouts_by_panel)
         container = PanelContainer.new(
-          id: data['id'],
-          name: data['name'],
-          color: data['color'],
+          id: data[:id],
+          name: data[:name],
+          color: data[:color],
           project_id: parent ? nil : project_id,
           container_id: parent&.id
         )
-        transformation = Geom::Transformation.new(data['transformation']) if data['transformation']
+        transformation = Geom::Transformation.new(data[:transformation]) if data[:transformation]
         container.create_sketchup_group(model, transformation: transformation)
         registry.add(container)
         parent&.register_container(container)
 
-        data.fetch('panels', []).each do |item|
+        data.fetch(:panels, []).each do |item|
           panel = Panel.new(
-            id: item['id'],
-            x_mm: item.fetch('x_mm', 0),
-            y_mm: item.fetch('y_mm', 0),
-            z_mm: item.fetch('z_mm', 0),
-            width_mm: item['width_mm'],
-            height_mm: item['height_mm'],
-            thickness_mm: item['thickness_mm'],
-            faces: item['faces'],
+            id: item[:id],
+            x_mm: item.fetch(:x_mm, 0),
+            y_mm: item.fetch(:y_mm, 0),
+            z_mm: item.fetch(:z_mm, 0),
+            width_mm: item[:width_mm],
+            height_mm: item[:height_mm],
+            thickness_mm: item[:thickness_mm],
+            faces: item[:faces],
             container_id: container.id,
             create_geometry: false
           )
@@ -116,13 +117,13 @@ module SketchupLink
           registry.set_panel_drillings(panel.id, panel_drillings, model) unless panel_drillings.empty?
           panel_cutouts = cutouts_by_panel[panel.id]
           registry.set_panel_cutouts(panel.id, panel_cutouts, model) unless panel_cutouts.empty?
-          panel_transformation = Geom::Transformation.new(item['transformation']) if item['transformation']
+          panel_transformation = Geom::Transformation.new(item[:transformation]) if item[:transformation]
           panel.sync_geometry(false, transformation: panel_transformation)
           registry.add(panel)
           container.register_panel(panel)
         end
 
-        data.fetch('containers', []).each do |child|
+        data.fetch(:containers, []).each do |child|
           create_container(model, registry, child, container, project_id, drillings_by_panel, cutouts_by_panel)
         end
 
@@ -136,39 +137,39 @@ module SketchupLink
         containers.sum do |container|
           raise ArgumentError, 'Each panel container must be a JSON object.' unless container.is_a?(Hash)
 
-          validate_id!(container['id'], 'panel container id')
-          ids << container['id']
-          unless container['name'].nil? || container['name'].is_a?(String)
-            raise ArgumentError, "PanelContainer #{container['id']}: name must be a string."
+          validate_id!(container[:id], 'panel container id')
+          ids << container[:id]
+          unless container[:name].nil? || container[:name].is_a?(String)
+            raise ArgumentError, "PanelContainer #{container[:id]}: name must be a string."
           end
-          unless container['color'].nil? || container['color'].is_a?(String)
-            raise ArgumentError, "PanelContainer #{container['id']}: color must be a string."
+          unless container[:color].nil? || container[:color].is_a?(String)
+            raise ArgumentError, "PanelContainer #{container[:id]}: color must be a string."
           end
-          validate_transformation!(container['transformation'], container['id'])
+          validate_transformation!(container[:transformation], container[:id])
 
-          panels = container.fetch('panels', [])
-          children = container.fetch('containers', [])
-          raise ArgumentError, "PanelContainer #{container['id']}: panels must be a JSON array." unless panels.is_a?(Array)
-          raise ArgumentError, "PanelContainer #{container['id']}: containers must be a JSON array." unless children.is_a?(Array)
+          panels = container.fetch(:panels, [])
+          children = container.fetch(:containers, [])
+          raise ArgumentError, "PanelContainer #{container[:id]}: panels must be a JSON array." unless panels.is_a?(Array)
+          raise ArgumentError, "PanelContainer #{container[:id]}: containers must be a JSON array." unless children.is_a?(Array)
 
           panels.each do |panel|
             raise ArgumentError, 'Each panel must be a JSON object.' unless panel.is_a?(Hash)
 
-            validate_id!(panel['id'], 'panel id')
-            ids << panel['id']
-            %w[width_mm height_mm thickness_mm].each { |name| validate_positive_number!(panel[name], name) }
-            %w[x_mm y_mm z_mm].each { |name| validate_number!(panel.fetch(name, 0), name) }
-            if panel['faces']
-              raise ArgumentError, "#{panel['id']}: faces must be a JSON array." unless panel['faces'].is_a?(Array)
+            validate_id!(panel[:id], 'panel id')
+            ids << panel[:id]
+            %i[width_mm height_mm thickness_mm].each { |name| validate_positive_number!(panel[name], name) }
+            %i[x_mm y_mm z_mm].each { |name| validate_number!(panel.fetch(name, 0), name) }
+            if panel[:faces]
+              raise ArgumentError, "#{panel[:id]}: faces must be a JSON array." unless panel[:faces].is_a?(Array)
 
-              panel['faces'].each do |face|
-                raise ArgumentError, "#{panel['id']}: each face must be a JSON object." unless face.is_a?(Hash)
+              panel[:faces].each do |face|
+                raise ArgumentError, "#{panel[:id]}: each face must be a JSON object." unless face.is_a?(Hash)
 
-                PanelFace.definition(face['number'])
-                validate_positive_number!(face['edge_mm'], "faces[#{face['number']}].edge_mm") unless face['edge_mm'].nil?
+                PanelFace.definition(face[:number])
+                validate_positive_number!(face[:edge_mm], "faces[#{face[:number]}].edge_mm") unless face[:edge_mm].nil?
               end
             end
-            validate_transformation!(panel['transformation'], panel['id'])
+            validate_transformation!(panel[:transformation], panel[:id])
           end
 
           panels.length + validate_containers!(children, ids, depth + 1)

@@ -33,3 +33,17 @@ When asked to launch the project, SketchUp, or `SketchupLink.Client`, always use
    ```
 
 When launching everything at once: use `scripts/start-all.ps1 -KeepAlive` (or chain `copy_plugin.ps1`, `control_client.ps1 -Action start`, and `control_su.ps1 -Action start -StartBridge -OpenPanelContainers -KeepAlive` sequentially in one daemon command) so `SketchupLink.Client` is guaranteed to be listening before SketchUp starts, then immediately tell the user what was started without waiting or checking status.
+
+## SketchUp Ruby & WebUI Guardrails
+
+- **Never identify objects by geometry — always use explicit IDs (notify user if an exception seems needed):**
+  - Do **not** determine which SketchUp/WebUI object an entity belongs to by inspecting geometry (coordinates, normals, planes, bounding boxes, or dimensions).
+  - Every SketchUp entity that can be selected or addressed from the WebUI (`PanelContainer`, `Panel`, `Panel` outer faces `1..6`, `Drilling`, `Drilling` hole, `Cutout`, `Cutout` shape) must carry its exact WebUI ID in `AttributeDictionary(DICT_NAME, 'id')` (set on creation/build and updated on copy, e.g., `ObjectRegistry#sync_copied_panel_face_ids`).
+  - Lookup and selection (`SelectObject`, `Panel#face_entities`, `SelectionNotifier`) must resolve strictly by `DICT_NAME / 'id'` on the entity itself or on its nearest parent group in `model.active_path`.
+  - **Mandatory escalation:** if a situation arises where you believe you have to identify an object by geometry (even temporarily or as a fallback), **stop and inform the user** before implementing it.
+- **SketchUp active edit context coordinates (`model.edit_transform`):** whenever building/mutating geometry or reading `group.transformation` while a group or its parent may be open for editing (`model.active_path&.last == group`), SketchUp returns coordinates and child transformations in **world space** instead of group-local space — close the edit context first (`EditContext.with_panel_closed` / `with_container_closed` / `exit_if_inside`) or explicitly convert via `model.edit_transform.inverse`.
+- **Deploying Ruby plugin edits:** after modifying files under `plugin/`, copy them to SketchUp 2023 via `copy_plugin.ps1` and remind the user to restart SketchUp (or reload the plugin) for Ruby changes to take effect.
+- **WebUI layout & selection invariants (`client/SketchupLink.WebUI`):**
+  - Keep `.page` and `.message-dock` full-width (`width: 100%`) without a narrow `max-width` cap so widening the `Panel Containers` window stretches the layout and panel table.
+  - In `.panel-table`, keep compact columns (`#`, dimensions, rotation, drilling, cutouts, visibility) shrink-to-fit (`width: 1%; white-space: nowrap;`) so extra horizontal space goes to the middle `Кромка` column, and keep `.edge-buttons` on a single line (`flex-wrap: nowrap`).
+  - Guard SSE selection handlers (`applySketchupSelection`) from overwriting `selectedObjectId` with stale events while a newer `selectInSketchup` request is in flight.

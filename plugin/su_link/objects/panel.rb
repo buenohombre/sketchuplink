@@ -10,9 +10,9 @@ module SketchupLink
   # tools and the plugin still reports real coordinates (transformation.origin).
   # Coordinates are relative to the parent: the model root or the PanelContainer group.
   class Panel < BaseObject
-    POSITION_PROPERTIES = %w[x_mm y_mm z_mm].freeze
-    SIZE_PROPERTIES = %w[width_mm height_mm thickness_mm].freeze
-    FACES_PROPERTY = 'faces'.freeze
+    POSITION_PROPERTIES = %i[x_mm y_mm z_mm].freeze
+    SIZE_PROPERTIES = %i[width_mm height_mm thickness_mm].freeze
+    FACES_PROPERTY = :faces
     ROTATION_AXES = {
       'x' => Geom::Vector3d.new(1, 0, 0),
       'y' => Geom::Vector3d.new(0, 1, 0),
@@ -116,7 +116,11 @@ module SketchupLink
       return nil unless group
 
       group.entities.grep(Sketchup::Group).find do |child|
-        child.valid? && child.get_attribute(DICT_NAME, 'drilling_id') == drilling_id
+        next false unless child.valid?
+        next false if child.get_attribute(DICT_NAME, 'axes_helper') == true
+
+        child.get_attribute(DICT_NAME, 'id') == drilling_id ||
+          child.get_attribute(DICT_NAME, 'drilling_id') == drilling_id
       end
     end
 
@@ -126,8 +130,12 @@ module SketchupLink
       return nil unless d_group
 
       target_index = hole_index.to_i
+      target_id = "#{drilling_id}:hole:#{target_index}"
       d_group.entities.grep(Sketchup::Group).find do |child|
-        child.valid? && child.get_attribute(DICT_NAME, 'hole_index') == target_index
+        next false unless child.valid?
+
+        child.get_attribute(DICT_NAME, 'id') == target_id ||
+          child.get_attribute(DICT_NAME, 'hole_index') == target_index
       end
     end
 
@@ -137,7 +145,11 @@ module SketchupLink
       return nil unless group
 
       group.entities.grep(Sketchup::Group).find do |child|
-        child.valid? && child.get_attribute(DICT_NAME, 'cutout_id') == cutout_id
+        next false unless child.valid?
+        next false if child.get_attribute(DICT_NAME, 'axes_helper') == true
+
+        child.get_attribute(DICT_NAME, 'id') == cutout_id ||
+          child.get_attribute(DICT_NAME, 'cutout_id') == cutout_id
       end
     end
 
@@ -147,41 +159,24 @@ module SketchupLink
       return nil unless c_group
 
       target_index = shape_index.to_i
+      target_id = "#{cutout_id}:shape:#{target_index}"
       c_group.entities.grep(Sketchup::Group).find do |child|
-        child.valid? && child.get_attribute(DICT_NAME, 'shape_index') == target_index
+        next false unless child.valid?
+
+        child.get_attribute(DICT_NAME, 'id') == target_id ||
+          child.get_attribute(DICT_NAME, 'shape_index') == target_index
       end
     end
 
-    # Returns all outer Sketchup::Face entities inside the panel group belonging to the
-    # canonical numbered face (1: Ш1, 2: Ш2, 3: В1, 4: В2, 5: Верх, 6: Низ).
+    # Returns all Sketchup::Face entities inside the panel group tagged with the
+    # canonical face ID ("<panel_id>:face:<1..6>").
     def face_entities(face_number, model = Sketchup.active_model)
       group = entity(model)
       return [] unless group && group.valid?
 
-      num = face_number.to_i
-      expected_normal, axis, target_coord = face_plane_spec(num)
-      return [] unless expected_normal
-
-      eps = 0.05.mm
+      target_id = "#{@id}:face:#{face_number.to_i}"
       group.entities.grep(Sketchup::Face).select do |su_face|
-        next false unless su_face.valid?
-        next false unless su_face.normal.dot(expected_normal) > 0.99
-
-        su_face.vertices.all? { |v| (v.position.public_send(axis) - target_coord).abs < eps }
-      end
-    end
-
-    # Identifies which canonical numbered face (1..6) an outer Sketchup::Face of this
-    # panel belongs to, or nil for internal faces (e.g. drilled hole walls).
-    def face_number_for_entity(su_face)
-      return nil unless su_face.is_a?(Sketchup::Face) && su_face.valid?
-
-      eps = 0.05.mm
-      PanelFace::ALL_NUMBERS.find do |num|
-        expected_normal, axis, target_coord = face_plane_spec(num)
-        next false unless su_face.normal.dot(expected_normal) > 0.99
-
-        su_face.vertices.all? { |v| (v.position.public_send(axis) - target_coord).abs < eps }
+        su_face.valid? && su_face.get_attribute(DICT_NAME, 'id') == target_id
       end
     end
 
@@ -323,6 +318,7 @@ module SketchupLink
     end
 
     def update_properties(properties)
+      properties = HashUtils.symbolize_keys(properties)
       allowed = POSITION_PROPERTIES + SIZE_PROPERTIES + [FACES_PROPERTY]
       unknown = properties.keys - allowed
       raise ArgumentError, "Unsupported properties: #{unknown.join(', ')}." unless unknown.empty?
@@ -450,9 +446,11 @@ module SketchupLink
       unless panel_drillings.empty?
         applied_drillings = panel_drillings.select(&:applied)
         apply_drilling_holes(entities, applied_drillings, inner_color) unless applied_drillings.empty?
-        build_drilling_markup(entities, panel_drillings)
       end
 
+      tag_panel_faces(entities)
+
+      build_drilling_markup(entities, panel_drillings) unless panel_drillings.empty?
       build_cutout_markup(entities, panel_cutouts) unless panel_cutouts.empty?
     end
 
@@ -685,6 +683,7 @@ module SketchupLink
       panel_cutouts.each do |cutout|
         markup = entities.add_group
         markup.name = cutout.name
+        markup.set_attribute(DICT_NAME, 'id', cutout.id)
         markup.set_attribute(DICT_NAME, 'markup', true)
         markup.set_attribute(DICT_NAME, 'cutout_id', cutout.id)
         m_entities = markup.entities
@@ -700,10 +699,12 @@ module SketchupLink
         cutout.shapes.each_with_index do |shape, shape_index|
           shape_grp = m_entities.add_group
           shape_grp.name = cutout_shape_label(shape, shape_index)
+          shape_id = "#{cutout.id}:shape:#{shape_index}"
+          shape_grp.set_attribute(DICT_NAME, 'id', shape_id)
           shape_grp.set_attribute(DICT_NAME, 'markup', true)
           shape_grp.set_attribute(DICT_NAME, 'cutout_id', cutout.id)
           shape_grp.set_attribute(DICT_NAME, 'shape_index', shape_index)
-          shape_grp.set_attribute(DICT_NAME, 'shape_id', "#{cutout.id}:shape:#{shape_index}")
+          shape_grp.set_attribute(DICT_NAME, 'shape_id', shape_id)
           s_entities = shape_grp.entities
 
           case shape[:kind]
@@ -960,6 +961,7 @@ module SketchupLink
       panel_drillings.each do |drilling|
         markup = entities.add_group
         markup.name = drilling.name
+        markup.set_attribute(DICT_NAME, 'id', drilling.id)
         markup.set_attribute(DICT_NAME, 'markup', true)
         markup.set_attribute(DICT_NAME, 'drilling_id', drilling.id)
         m_entities = markup.entities
@@ -989,10 +991,12 @@ module SketchupLink
         drilling.holes.each_with_index do |hole, hole_index|
           hole_grp = m_entities.add_group
           hole_grp.name = "Отверстие ##{hole_index + 1} Ø#{hole[:diameter_mm]} (#{hole[:u_mm]}, #{hole[:v_mm]})"
+          hole_id = "#{drilling.id}:hole:#{hole_index}"
+          hole_grp.set_attribute(DICT_NAME, 'id', hole_id)
           hole_grp.set_attribute(DICT_NAME, 'markup', true)
           hole_grp.set_attribute(DICT_NAME, 'drilling_id', drilling.id)
           hole_grp.set_attribute(DICT_NAME, 'hole_index', hole_index)
-          hole_grp.set_attribute(DICT_NAME, 'hole_id', "#{drilling.id}:hole:#{hole_index}")
+          hole_grp.set_attribute(DICT_NAME, 'hole_id', hole_id)
           h_entities = hole_grp.entities
 
           center = face_point_3d(face, hole[:u_mm], hole[:v_mm], offset_mm)
@@ -1317,26 +1321,20 @@ module SketchupLink
         raw_faces.each do |entry|
           raise ArgumentError, 'Each face entry must be a Hash.' unless entry.is_a?(Hash)
 
-          number = (entry['number'] || entry[:number]).to_i
+          entry = HashUtils.symbolize_keys(entry)
+          number = entry[:number].to_i
           PanelFace.definition(number)
-          if entry.key?('edge_mm') || entry.key?(:edge_mm)
-            edges[number] = entry.key?('edge_mm') ? entry['edge_mm'] : entry[:edge_mm]
-          end
-          if entry.key?('is_base') || entry.key?(:is_base)
-            bases[number] = !!(entry.key?('is_base') ? entry['is_base'] : entry[:is_base])
-          end
+          edges[number] = entry[:edge_mm] if entry.key?(:edge_mm)
+          bases[number] = !!entry[:is_base] if entry.key?(:is_base)
         end
       when Hash
         raw_faces.each do |key, value|
           number = key.to_i
           PanelFace.definition(number)
           if value.is_a?(Hash)
-            if value.key?('edge_mm') || value.key?(:edge_mm)
-              edges[number] = value.key?('edge_mm') ? value['edge_mm'] : value[:edge_mm]
-            end
-            if value.key?('is_base') || value.key?(:is_base)
-              bases[number] = !!(value.key?('is_base') ? value['is_base'] : value[:is_base])
-            end
+            value = HashUtils.symbolize_keys(value)
+            edges[number] = value[:edge_mm] if value.key?(:edge_mm)
+            bases[number] = !!value[:is_base] if value.key?(:is_base)
           else
             edges[number] = value
           end
@@ -1393,6 +1391,27 @@ module SketchupLink
 
     def position_transformation
       Geom::Transformation.new(Geom::Point3d.new(@x_mm.mm, @y_mm.mm, @z_mm.mm))
+    end
+
+    # Tags every outer Sketchup::Face created during build_geometry (while the group is
+    # closed and strictly in local coordinates) with its canonical WebUI selection ID
+    # ("<panel_id>:face:<1..6>") and face_number, so selection never inspects geometry.
+    def tag_panel_faces(entities)
+      eps = 0.05.mm
+      specs = PanelFace::ALL_NUMBERS.map { |num| [num, *face_plane_spec(num)] }
+      entities.grep(Sketchup::Face).each do |su_face|
+        next unless su_face.valid?
+
+        matched_num = specs.find do |_num, expected_normal, axis, target_coord|
+          next false unless su_face.normal.dot(expected_normal) > 0.99
+
+          su_face.vertices.all? { |v| (v.position.public_send(axis) - target_coord).abs < eps }
+        end&.first
+        next unless matched_num
+
+        su_face.set_attribute(DICT_NAME, 'id', "#{@id}:face:#{matched_num}")
+        su_face.set_attribute(DICT_NAME, 'face_number', matched_num)
+      end
     end
 
     def face_plane_spec(face_number)

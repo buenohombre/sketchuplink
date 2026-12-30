@@ -24,7 +24,7 @@ button {
 }
 
 .page {
-  width: min(940px, 100%);
+  width: 100%;
   margin: 0 auto;
   /* bottom padding leaves room for the fixed status bar */
   padding: 34px 28px 72px;
@@ -335,7 +335,7 @@ h2 {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  width: min(940px, 100%);
+  width: 100%;
   margin: 0 auto;
   padding: 0 28px;
   pointer-events: none;
@@ -701,6 +701,7 @@ h2 {
   text-align: left;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+  white-space: nowrap;
   background: #151b23;
 }
 
@@ -708,6 +709,19 @@ h2 {
   padding: 7px 10px;
   border-top: 1px solid #232b36;
   white-space: nowrap;
+}
+
+.panel-table th.panel-index-col,
+.panel-table td.panel-index,
+.panel-table th.panel-size-col,
+.panel-table td.numeric,
+.panel-table th.rotate-cell-col,
+.panel-table td.rotate-cell-td,
+.panel-table th.drilling-cell-col,
+.panel-table td.drilling-cell-td,
+.panel-table th.panel-vis-col,
+.panel-table td.panel-vis-col {
+  width: 1%;
 }
 
 .panel-table tbody tr {
@@ -831,13 +845,14 @@ h2 {
 }
 
 .panel-table td.edge-cell-td {
-  white-space: normal;
+  white-space: nowrap;
 }
 
 .edge-cell {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .edge-preview-btn {
@@ -920,13 +935,14 @@ h2 {
 
 .edge-buttons {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 4px;
 }
 
 .edge-btn {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 3px;
   min-height: 25px;
@@ -934,6 +950,7 @@ h2 {
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   border-radius: 5px;
   cursor: pointer;
   transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
@@ -986,6 +1003,7 @@ h2 {
 
 .edge-batch-btn {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
   min-width: 24px;
@@ -994,6 +1012,7 @@ h2 {
   color: #9da8b7;
   font-size: 11px;
   font-weight: 600;
+  white-space: nowrap;
   border: 1px solid #323d4d;
   border-radius: 5px;
   background: #171e27;

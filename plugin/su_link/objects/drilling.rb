@@ -19,25 +19,25 @@ module SketchupLink
     def self.from_hash(data)
       raise ArgumentError, 'Drilling data must be a Hash.' unless data.is_a?(Hash)
 
-      line_raw = data['line'] || data[:line]
-      line = normalize_line(line_raw)
-      holes_raw = data['holes'] || data[:holes] || []
+      data = HashUtils.symbolize_keys(data)
+      line = normalize_line(data[:line])
+      holes_raw = data[:holes] || []
       raise ArgumentError, 'Drilling holes must be an Array.' unless holes_raw.is_a?(Array)
 
       holes = holes_raw.map { |hole| normalize_hole(hole) }
-      ref_raw = data.key?('reference_edge') ? data['reference_edge'] : data[:reference_edge]
-      offset_raw = data.key?('edge_offset_mm') ? data['edge_offset_mm'] : data[:edge_offset_mm]
+      ref_raw = data[:reference_edge]
+      offset_raw = data[:edge_offset_mm]
 
       new(
-        id: (data['id'] || data[:id]).to_s,
-        panel_id: (data['panel_id'] || data[:panel_id]).to_s,
-        name: (data['name'] || data[:name] || 'Присадка').to_s,
-        face_number: (data['face_number'] || data[:face_number]).to_i,
+        id: data[:id].to_s,
+        panel_id: data[:panel_id].to_s,
+        name: (data[:name] || 'Присадка').to_s,
+        face_number: data[:face_number].to_i,
         reference_edge: ref_raw.nil? ? nil : ref_raw.to_i,
         edge_offset_mm: offset_raw.nil? ? nil : finite_number!(offset_raw, 'edge_offset_mm'),
-        preset: (data['preset'] || data[:preset] || 'custom').to_s,
-        applied: !!(data.key?('applied') ? data['applied'] : data[:applied]),
-        position: (data['position'] || data[:position] || 0).to_i,
+        preset: (data[:preset] || 'custom').to_s,
+        applied: !!data[:applied],
+        position: (data[:position] || 0).to_i,
         line: line,
         holes: holes
       )
@@ -78,25 +78,27 @@ module SketchupLink
       return nil if raw.nil?
       raise ArgumentError, 'Drilling line must be a Hash.' unless raw.is_a?(Hash)
 
+      line = HashUtils.symbolize_keys(raw)
       {
-        start_u_mm: finite_number!(raw['start_u_mm'] || raw[:start_u_mm], 'line.start_u_mm'),
-        start_v_mm: finite_number!(raw['start_v_mm'] || raw[:start_v_mm], 'line.start_v_mm'),
-        end_u_mm: finite_number!(raw['end_u_mm'] || raw[:end_u_mm], 'line.end_u_mm'),
-        end_v_mm: finite_number!(raw['end_v_mm'] || raw[:end_v_mm], 'line.end_v_mm')
+        start_u_mm: finite_number!(line[:start_u_mm], 'line.start_u_mm'),
+        start_v_mm: finite_number!(line[:start_v_mm], 'line.start_v_mm'),
+        end_u_mm: finite_number!(line[:end_u_mm], 'line.end_u_mm'),
+        end_v_mm: finite_number!(line[:end_v_mm], 'line.end_v_mm')
       }
     end
 
     def self.normalize_hole(raw)
       raise ArgumentError, 'Each hole must be a Hash.' unless raw.is_a?(Hash)
 
-      diameter = positive_number!(raw['diameter_mm'] || raw[:diameter_mm], 'hole.diameter_mm')
-      depth = positive_number!(raw['depth_mm'] || raw[:depth_mm], 'hole.depth_mm')
+      hole = HashUtils.symbolize_keys(raw)
+      diameter = positive_number!(hole[:diameter_mm], 'hole.diameter_mm')
+      depth = positive_number!(hole[:depth_mm], 'hole.depth_mm')
       {
-        u_mm: finite_number!(raw['u_mm'] || raw[:u_mm], 'hole.u_mm'),
-        v_mm: finite_number!(raw['v_mm'] || raw[:v_mm], 'hole.v_mm'),
+        u_mm: finite_number!(hole[:u_mm], 'hole.u_mm'),
+        v_mm: finite_number!(hole[:v_mm], 'hole.v_mm'),
         diameter_mm: diameter,
         depth_mm: depth,
-        kind: (raw['kind'] || raw[:kind] || 'custom').to_s
+        kind: (hole[:kind] || 'custom').to_s
       }
     end
 

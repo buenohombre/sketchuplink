@@ -22,14 +22,15 @@ module SketchupLink
           panels.each do |properties|
             raise ArgumentError, 'Each panel must be a JSON object.' unless properties.is_a?(Hash)
 
+            properties = HashUtils.symbolize_keys(properties)
             created << creator.create_panel(
-              width_mm: properties['width_mm'],
-              height_mm: properties['height_mm'],
-              thickness_mm: properties['thickness_mm'],
-              x_mm: properties.fetch('x_mm', 0),
-              y_mm: properties.fetch('y_mm', 0),
-              z_mm: properties.fetch('z_mm', 0),
-              container_id: properties['container_id'],
+              width_mm: properties[:width_mm],
+              height_mm: properties[:height_mm],
+              thickness_mm: properties[:thickness_mm],
+              x_mm: properties.fetch(:x_mm, 0),
+              y_mm: properties.fetch(:y_mm, 0),
+              z_mm: properties.fetch(:z_mm, 0),
+              container_id: properties[:container_id],
               start_operation: false
             ).to_h
           end

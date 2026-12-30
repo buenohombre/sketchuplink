@@ -6,6 +6,7 @@ require 'thread'
 require 'net/http'
 require 'uri'
 
+require_relative 'su_link/hash_utils'
 require_relative 'su_link/edit_context'
 require_relative 'su_link/objects/base_object'
 require_relative 'su_link/objects/panel_face'

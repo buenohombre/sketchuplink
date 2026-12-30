@@ -167,7 +167,8 @@ module SketchupLink
     end
 
     def update_properties(properties)
-      allowed = %w[name color]
+      properties = HashUtils.symbolize_keys(properties)
+      allowed = %i[name color]
       unknown = properties.keys - allowed
       raise ArgumentError, "Unsupported properties: #{unknown.join(', ')}." unless unknown.empty?
 
@@ -176,14 +177,14 @@ module SketchupLink
       work = lambda do
         model.start_operation("Update #{@name}", true)
         begin
-          @name = properties['name'] if properties.key?('name')
-          @color = normalize_color(properties['color']) if properties.key?('color')
+          @name = properties[:name] if properties.key?(:name)
+          @color = normalize_color(properties[:color]) if properties.key?(:color)
           group = entity(model)
           if group
             group.name = @name
             save_attributes(group)
           end
-          refresh_panel_colors(model) if properties.key?('color')
+          refresh_panel_colors(model) if properties.key?(:color)
           model.commit_operation
         rescue StandardError
           model.abort_operation
@@ -192,7 +193,7 @@ module SketchupLink
         end
       end
 
-      if properties.key?('color')
+      if properties.key?(:color)
         EditContext.with_container_closed(model, self, &work)
       else
         work.call

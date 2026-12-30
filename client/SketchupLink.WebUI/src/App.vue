@@ -941,6 +941,10 @@ async function applySketchupSelection(selection) {
   const objectId = selection?.object_id ?? ''
   const projectId = selection?.project_id ?? ''
 
+  if (selecting.value && objectId !== selecting.value) {
+    return
+  }
+
   if (!objectId) {
     selectedObjectId.value = ''
     return

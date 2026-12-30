@@ -204,10 +204,14 @@ module SketchupLink
       existing = @objects[id] if id
       return existing if existing && existing.entity_id == group.entityID
 
+      id_changed = false
       if id.nil? || (existing && existing.entity(group.model))
         id = "#{type == 'Panel' ? 'panel' : 'panel-container'}-#{SecureRandom.hex(8)}"
         write_attribute(group, 'id', id)
+        id_changed = true
       end
+
+      sync_copied_panel_face_ids(group, id) if id_changed && type == 'Panel'
 
       parent ||= container_for(parent_entities)
       container_id = parent&.id
@@ -262,6 +266,23 @@ module SketchupLink
         group.delete_attribute(DICT_NAME, key)
       else
         group.set_attribute(DICT_NAME, key, value)
+      end
+      model.commit_operation
+    end
+
+    # When a Panel group is copied in SketchUp, its faces still carry the source panel's
+    # face IDs ("<old_panel_id>:face:<1..6>"). Retags them to the new panel ID.
+    def sync_copied_panel_face_ids(group, panel_id)
+      faces = group.entities.grep(Sketchup::Face).select do |su_face|
+        su_face.valid? && su_face.get_attribute(DICT_NAME, 'face_number')
+      end
+      return if faces.empty?
+
+      model = group.model
+      model.start_operation('SketchUp Link: sync face IDs', true, false, true)
+      faces.each do |su_face|
+        num = su_face.get_attribute(DICT_NAME, 'face_number')
+        su_face.set_attribute(DICT_NAME, 'id', "#{panel_id}:face:#{num}")
       end
       model.commit_operation
     end

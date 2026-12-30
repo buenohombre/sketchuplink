@@ -19,23 +19,23 @@ module SketchupLink
     def self.from_hash(data)
       raise ArgumentError, 'Cutout data must be a Hash.' unless data.is_a?(Hash)
 
-      shapes_raw = data['shapes'] || data[:shapes] || []
+      data = HashUtils.symbolize_keys(data)
+      shapes_raw = data[:shapes] || []
       raise ArgumentError, 'Cutout shapes must be an Array.' unless shapes_raw.is_a?(Array)
 
       shapes = shapes_raw.map { |shape| normalize_shape(shape) }
-      face_number = (data['face_number'] || data[:face_number]).to_i
-      ref_raw = data.key?('reference_edge') ? data['reference_edge'] : data[:reference_edge]
-      reference_edge = ref_raw.nil? ? PanelFace.adjacent_faces(face_number).first : ref_raw.to_i
+      face_number = data[:face_number].to_i
+      reference_edge = data[:reference_edge].nil? ? PanelFace.adjacent_faces(face_number).first : data[:reference_edge].to_i
 
       new(
-        id: (data['id'] || data[:id]).to_s,
-        panel_id: (data['panel_id'] || data[:panel_id]).to_s,
-        name: (data['name'] || data[:name] || 'Вырез').to_s,
+        id: data[:id].to_s,
+        panel_id: data[:panel_id].to_s,
+        name: (data[:name] || 'Вырез').to_s,
         face_number: face_number,
         reference_edge: reference_edge,
-        preset: (data['preset'] || data[:preset] || 'custom').to_s,
-        applied: !!(data.key?('applied') ? data['applied'] : data[:applied]),
-        position: (data['position'] || data[:position] || 0).to_i,
+        preset: (data[:preset] || 'custom').to_s,
+        applied: !!data[:applied],
+        position: (data[:position] || 0).to_i,
         shapes: shapes
       )
     end
@@ -74,37 +74,35 @@ module SketchupLink
     def self.normalize_shape(raw)
       raise ArgumentError, 'Each cutout shape must be a Hash.' unless raw.is_a?(Hash)
 
-      kind = (raw['kind'] || raw[:kind]).to_s.strip.downcase
+      shape = HashUtils.symbolize_keys(raw)
+      kind = shape[:kind].to_s.strip.downcase
       unless VALID_KINDS.include?(kind)
         raise ArgumentError, "Unsupported cutout shape kind: #{kind.inspect}. Expected fillet, rect or circle."
       end
 
       case kind
       when 'fillet'
-        corner = (raw['corner'] || raw[:corner]).to_s.strip.downcase
+        corner = shape[:corner].to_s.strip.downcase
         unless VALID_CORNERS.include?(corner)
           raise ArgumentError, "fillet corner must be one of #{VALID_CORNERS.join(', ')}."
         end
-        radius = positive_number!(raw['radius_mm'] || raw[:radius_mm], 'shape.radius_mm')
-        segs_raw = raw.key?('segments') ? raw['segments'] : raw[:segments]
-        segs = segs_raw.nil? ? 16 : [[segs_raw.to_i, 4].max, 64].min
+        radius = positive_number!(shape[:radius_mm], 'shape.radius_mm')
+        segs = shape[:segments].nil? ? 16 : [[shape[:segments].to_i, 4].max, 64].min
         { kind: 'fillet', corner: corner, radius_mm: radius, segments: segs }
       when 'rect'
-        u = finite_number!(raw['u_mm'] || raw[:u_mm], 'shape.u_mm')
-        v = finite_number!(raw['v_mm'] || raw[:v_mm], 'shape.v_mm')
-        wu = positive_number!(raw['width_u_mm'] || raw[:width_u_mm], 'shape.width_u_mm')
-        hv = positive_number!(raw['height_v_mm'] || raw[:height_v_mm], 'shape.height_v_mm')
-        cr_raw = raw.key?('corner_radius_mm') ? raw['corner_radius_mm'] : raw[:corner_radius_mm]
-        cr = cr_raw.nil? ? nil : finite_number!(cr_raw, 'shape.corner_radius_mm')
+        u = finite_number!(shape[:u_mm], 'shape.u_mm')
+        v = finite_number!(shape[:v_mm], 'shape.v_mm')
+        wu = positive_number!(shape[:width_u_mm], 'shape.width_u_mm')
+        hv = positive_number!(shape[:height_v_mm], 'shape.height_v_mm')
+        cr = shape[:corner_radius_mm].nil? ? nil : finite_number!(shape[:corner_radius_mm], 'shape.corner_radius_mm')
         result = { kind: 'rect', u_mm: u, v_mm: v, width_u_mm: wu, height_v_mm: hv }
         result[:corner_radius_mm] = cr if cr && cr > 0
         result
       when 'circle'
-        u = finite_number!(raw['u_mm'] || raw[:u_mm], 'shape.u_mm')
-        v = finite_number!(raw['v_mm'] || raw[:v_mm], 'shape.v_mm')
-        radius = positive_number!(raw['radius_mm'] || raw[:radius_mm], 'shape.radius_mm')
-        segs_raw = raw.key?('segments') ? raw['segments'] : raw[:segments]
-        segs = segs_raw.nil? ? 32 : [[segs_raw.to_i, 8].max, 64].min
+        u = finite_number!(shape[:u_mm], 'shape.u_mm')
+        v = finite_number!(shape[:v_mm], 'shape.v_mm')
+        radius = positive_number!(shape[:radius_mm], 'shape.radius_mm')
+        segs = shape[:segments].nil? ? 32 : [[shape[:segments].to_i, 8].max, 64].min
         { kind: 'circle', u_mm: u, v_mm: v, radius_mm: radius, segments: segs }
       end
     end

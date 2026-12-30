@@ -319,12 +319,12 @@ const cutoutStats = (panel) => {
           <table class="panel-table">
             <thead>
               <tr>
-                <th scope="col">#</th>
-                <th scope="col">Ш × В × Т, мм</th>
-                <th scope="col">Кромка</th>
-                <th scope="col">Поворот 90°</th>
-                <th scope="col">Присадка</th>
-                <th scope="col">Вырезы</th>
+                <th scope="col" class="panel-index-col">#</th>
+                <th scope="col" class="panel-size-col">Ш × В × Т, мм</th>
+                <th scope="col" class="edge-cell-col">Кромка</th>
+                <th scope="col" class="rotate-cell-col">Поворот 90°</th>
+                <th scope="col" class="drilling-cell-col">Присадка</th>
+                <th scope="col" class="drilling-cell-col">Вырезы</th>
                 <th scope="col" class="panel-vis-col" aria-label="Видимость"></th>
               </tr>
             </thead>
